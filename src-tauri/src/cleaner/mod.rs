@@ -1,9 +1,12 @@
 pub mod shader_nuker;
 
 use crate::error::AppError;
+use crate::storage::win_fs::{count_dir_size_and_files_parallel, visit_dir_win32};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -34,31 +37,7 @@ pub struct CleanerCleanResult {
 }
 
 pub fn scan_directory<P: AsRef<Path>>(path: P) -> (u64, u64) {
-    let p = path.as_ref();
-    if !p.exists() {
-        return (0, 0);
-    }
-
-    if p.is_file() {
-        if let Ok(meta) = p.metadata() {
-            return (meta.len(), 1);
-        }
-        return (0, 0);
-    }
-
-    let mut total_size: u64 = 0;
-    let mut file_count: u64 = 0;
-
-    for entry in WalkDir::new(p).into_iter().filter_map(|e| e.ok()) {
-        if entry.file_type().is_file() {
-            if let Ok(meta) = entry.metadata() {
-                total_size += meta.len();
-                file_count += 1;
-            }
-        }
-    }
-
-    (total_size, file_count)
+    count_dir_size_and_files_parallel(path.as_ref())
 }
 
 fn get_default_categories() -> Vec<(String, String, String, Vec<PathBuf>)> {
@@ -118,15 +97,12 @@ fn get_default_categories() -> Vec<(String, String, String, Vec<PathBuf>)> {
     ]
 }
 
-use std::sync::Mutex;
-
 static CLEANER_LOCK: Mutex<()> = Mutex::new(());
 
-fn force_remove_file<P: AsRef<Path>>(path: P) -> std::io::Result<()> {
-    let p = path.as_ref();
+fn clear_readonly_attr(p: &Path) {
     if let Ok(metadata) = std::fs::symlink_metadata(p) {
         if metadata.file_type().is_symlink() {
-            return std::fs::remove_file(p);
+            return;
         }
         let mut permissions = metadata.permissions();
         if permissions.readonly() {
@@ -135,16 +111,49 @@ fn force_remove_file<P: AsRef<Path>>(path: P) -> std::io::Result<()> {
             let _ = std::fs::set_permissions(p, permissions);
         }
     }
-    std::fs::remove_file(p)
+}
+
+fn force_remove_file_with_hint<P: AsRef<Path>>(
+    path: P,
+    known_readonly: Option<bool>,
+) -> std::io::Result<()> {
+    let p = path.as_ref();
+    if known_readonly == Some(true) {
+        clear_readonly_attr(p);
+        return std::fs::remove_file(p);
+    }
+    match std::fs::remove_file(p) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied && known_readonly != Some(false) => {
+            clear_readonly_attr(p);
+            std::fs::remove_file(p)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[allow(dead_code)]
+fn force_remove_file<P: AsRef<Path>>(path: P) -> std::io::Result<()> {
+    force_remove_file_with_hint(path, None)
+}
+
+#[inline]
+fn is_winevt_logs_dir(dir: &Path) -> bool {
+    let lower = dir.to_string_lossy().to_lowercase().replace('/', "\\");
+    lower.ends_with("\\winevt\\logs") || lower.contains("\\winevt\\logs\\")
+}
+
+#[inline]
+fn is_active_event_log_filename(name: &str) -> bool {
+    let name_lower = name.to_ascii_lowercase();
+    // Protect live Windows Event Log channels (.evtx); allow only archived logs (Archive-*.evtx)
+    name_lower.ends_with(".evtx") && !name_lower.starts_with("archive-")
 }
 
 fn is_active_event_log_file(path: &Path) -> bool {
-    let lower = path.to_string_lossy().to_lowercase().replace('/', "\\");
-    if lower.contains("\\winevt\\logs\\") {
+    if is_winevt_logs_dir(path) {
         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            let name_lower = name.to_lowercase();
-            // Protect live Windows Event Log channels (.evtx); allow only archived logs (Archive-*.evtx)
-            return name_lower.ends_with(".evtx") && !name_lower.starts_with("archive-");
+            return is_active_event_log_filename(name);
         }
     }
     false
@@ -152,38 +161,35 @@ fn is_active_event_log_file(path: &Path) -> bool {
 
 pub fn scan_system() -> Result<CleanerScanResult, AppError> {
     let _guard = CLEANER_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    log::info!("[Cleaner] Starting system scan...");
+    log::info!("[Cleaner] Starting parallel system scan...");
     let cat_defs = get_default_categories();
-    let mut categories = Vec::new();
-    let mut grand_total_bytes: u64 = 0;
-    let mut grand_total_files: u64 = 0;
 
-    for (id, name, description, paths) in cat_defs {
-        let mut cat_size: u64 = 0;
-        let mut cat_files: u64 = 0;
-        let path_strings: Vec<String> = paths
-            .iter()
-            .map(|p| p.to_string_lossy().to_string())
-            .collect();
+    let categories: Vec<CleanerCategoryItem> = cat_defs
+        .into_par_iter()
+        .map(|(id, name, description, paths)| {
+            let path_strings: Vec<String> = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
 
-        for path in &paths {
-            let (sz, fc) = scan_directory(path);
-            cat_size += sz;
-            cat_files += fc;
-        }
+            let (cat_size, cat_files) = paths
+                .par_iter()
+                .map(|path| scan_directory(path))
+                .reduce(|| (0u64, 0u64), |a, b| (a.0 + b.0, a.1 + b.1));
 
-        grand_total_bytes += cat_size;
-        grand_total_files += cat_files;
+            CleanerCategoryItem {
+                id,
+                name,
+                description,
+                paths: path_strings,
+                total_size_bytes: cat_size,
+                file_count: cat_files,
+            }
+        })
+        .collect();
 
-        categories.push(CleanerCategoryItem {
-            id,
-            name,
-            description,
-            paths: path_strings,
-            total_size_bytes: cat_size,
-            file_count: cat_files,
-        });
-    }
+    let grand_total_bytes: u64 = categories.iter().map(|c| c.total_size_bytes).sum();
+    let grand_total_files: u64 = categories.iter().map(|c| c.file_count).sum();
 
     log::info!(
         "[Cleaner] Scan finished. Found {} files, total {} bytes across {} categories",
@@ -199,98 +205,175 @@ pub fn scan_system() -> Result<CleanerScanResult, AppError> {
     })
 }
 
+#[derive(Default)]
+struct CleanAcc {
+    bytes_freed: u64,
+    files_removed: u64,
+    skipped_files_count: u64,
+    errors: Vec<String>,
+}
+
+impl CleanAcc {
+    fn merge(mut self, mut other: Self) -> Self {
+        self.bytes_freed = self.bytes_freed.saturating_add(other.bytes_freed);
+        self.files_removed = self.files_removed.saturating_add(other.files_removed);
+        self.skipped_files_count = self
+            .skipped_files_count
+            .saturating_add(other.skipped_files_count);
+        self.errors.append(&mut other.errors);
+        self
+    }
+}
+
+fn clean_dir_parallel(dir: &Path, check_event_logs: bool, remove_self: bool) -> CleanAcc {
+    let mut files: Vec<(String, bool, u64)> = Vec::new();
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+
+    let in_winevt_dir = check_event_logs && is_winevt_logs_dir(dir);
+
+    visit_dir_win32(dir, None, |entry| {
+        if entry.is_dir {
+            if entry.is_reparse {
+                let p = dir.join(&entry.name);
+                let _ = std::fs::remove_dir(&p);
+            } else {
+                subdirs.push(dir.join(&entry.name));
+            }
+        } else {
+            files.push((entry.name, entry.is_readonly, entry.size_bytes));
+        }
+    });
+
+    let mut acc = if files.len() < 16 {
+        let mut local = CleanAcc::default();
+        for (name, is_ro, sz) in files {
+            if in_winevt_dir && is_active_event_log_filename(&name) {
+                local.skipped_files_count += 1;
+                continue;
+            }
+            let entry_path = dir.join(&name);
+            match force_remove_file_with_hint(&entry_path, Some(is_ro)) {
+                Ok(_) => {
+                    local.bytes_freed += sz;
+                    local.files_removed += 1;
+                }
+                Err(e) => {
+                    local.skipped_files_count += 1;
+                    let err_msg = format!("Skipped file {:?}: {}", entry_path, e);
+                    log::warn!("[Cleaner] {}", err_msg);
+                    local.errors.push(err_msg);
+                }
+            }
+        }
+        local
+    } else {
+        files
+            .into_par_iter()
+            .fold(CleanAcc::default, |mut local, (name, is_ro, sz)| {
+                if in_winevt_dir && is_active_event_log_filename(&name) {
+                    local.skipped_files_count += 1;
+                    return local;
+                }
+                let entry_path = dir.join(&name);
+                match force_remove_file_with_hint(&entry_path, Some(is_ro)) {
+                    Ok(_) => {
+                        local.bytes_freed += sz;
+                        local.files_removed += 1;
+                    }
+                    Err(e) => {
+                        local.skipped_files_count += 1;
+                        let err_msg = format!("Skipped file {:?}: {}", entry_path, e);
+                        log::warn!("[Cleaner] {}", err_msg);
+                        local.errors.push(err_msg);
+                    }
+                }
+                local
+            })
+            .reduce(CleanAcc::default, CleanAcc::merge)
+    };
+
+    if !subdirs.is_empty() {
+        let sub_acc = if subdirs.len() == 1 {
+            clean_dir_parallel(&subdirs[0], check_event_logs, true)
+        } else {
+            subdirs
+                .into_par_iter()
+                .map(|sub| clean_dir_parallel(&sub, check_event_logs, true))
+                .reduce(CleanAcc::default, CleanAcc::merge)
+        };
+        acc = acc.merge(sub_acc);
+    }
+
+    if remove_self {
+        let _ = std::fs::remove_dir(dir);
+    }
+
+    acc
+}
+
 pub fn clean_items(category_ids: Vec<String>) -> Result<CleanerCleanResult, AppError> {
     let _guard = CLEANER_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     log::info!(
-        "[Cleaner] Starting cleanup for categories: {:?}",
+        "[Cleaner] Starting parallel cleanup for categories: {:?}",
         category_ids
     );
     let cat_defs = get_default_categories();
 
-    let mut bytes_freed: u64 = 0;
-    let mut files_removed: u64 = 0;
-    let mut skipped_files_count: u64 = 0;
-    let mut errors: Vec<String> = Vec::new();
+    let targets: Vec<(bool, PathBuf)> = cat_defs
+        .into_iter()
+        .filter(|(id, _, _, _)| category_ids.contains(id))
+        .flat_map(|(id, _, _, paths)| {
+            let check_event_logs = id == "system_logs";
+            paths.into_iter().map(move |p| (check_event_logs, p))
+        })
+        .collect();
 
-    for (id, _name, _desc, paths) in cat_defs {
-        if !category_ids.contains(&id) {
-            continue;
-        }
-
-        for path in paths {
+    let acc = targets
+        .into_par_iter()
+        .map(|(check_event_logs, path)| {
+            let mut local = CleanAcc::default();
             if !path.exists() {
-                continue;
+                return local;
             }
-
             if path.is_file() {
-                if is_active_event_log_file(&path) {
-                    skipped_files_count += 1;
-                    continue;
+                if check_event_logs && is_active_event_log_file(&path) {
+                    local.skipped_files_count += 1;
+                    return local;
                 }
                 let sz = std::fs::symlink_metadata(&path).map(|m| m.len()).unwrap_or(0);
-                match force_remove_file(&path) {
+                match force_remove_file_with_hint(&path, None) {
                     Ok(_) => {
-                        bytes_freed += sz;
-                        files_removed += 1;
+                        local.bytes_freed += sz;
+                        local.files_removed += 1;
                     }
                     Err(e) => {
-                        skipped_files_count += 1;
+                        local.skipped_files_count += 1;
                         let err_msg = format!("Skipped file {:?}: {}", path, e);
                         log::warn!("[Cleaner] {}", err_msg);
-                        errors.push(err_msg);
+                        local.errors.push(err_msg);
                     }
                 }
+                local
             } else if path.is_dir() {
-                // Stream deletions directly during bottom-up WalkDir traversal to avoid large Vec buffering
-                for entry in WalkDir::new(&path)
-                    .contents_first(true)
-                    .follow_links(false)
-                    .into_iter()
-                    .filter_map(|e| e.ok())
-                {
-                    let entry_path = entry.path();
-                    if entry_path == path {
-                        continue; // Do not delete root category folder itself
-                    }
-
-                    if entry.file_type().is_file() {
-                        if is_active_event_log_file(entry_path) {
-                            skipped_files_count += 1;
-                            continue;
-                        }
-                        let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                        match force_remove_file(entry_path) {
-                            Ok(_) => {
-                                bytes_freed += sz;
-                                files_removed += 1;
-                            }
-                            Err(e) => {
-                                skipped_files_count += 1;
-                                let err_msg = format!("Skipped file {:?}: {}", entry_path, e);
-                                log::warn!("[Cleaner] {}", err_msg);
-                                errors.push(err_msg);
-                            }
-                        }
-                    } else if entry.file_type().is_dir() {
-                        let _ = std::fs::remove_dir(entry_path); // remove empty subdirs if possible
-                    }
-                }
+                clean_dir_parallel(&path, check_event_logs, false)
+            } else {
+                local
             }
-        }
-    }
+        })
+        .reduce(CleanAcc::default, CleanAcc::merge);
 
     log::info!(
         "[Cleaner] Clean finished. Freed {} bytes, removed {} files, skipped {} locked files",
-        bytes_freed,
-        files_removed,
-        skipped_files_count
+        acc.bytes_freed,
+        acc.files_removed,
+        acc.skipped_files_count
     );
 
     Ok(CleanerCleanResult {
-        bytes_freed,
-        files_removed,
-        skipped_files_count,
-        errors,
+        bytes_freed: acc.bytes_freed,
+        files_removed: acc.files_removed,
+        skipped_files_count: acc.skipped_files_count,
+        errors: acc.errors,
     })
 }
 

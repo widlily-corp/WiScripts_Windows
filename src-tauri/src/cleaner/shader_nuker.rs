@@ -1,7 +1,8 @@
 use crate::error::AppError;
+use crate::storage::win_fs::{count_dir_size_and_files_parallel, visit_dir_win32};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -110,42 +111,17 @@ pub fn get_definitions() -> Vec<ShaderCacheDefinition> {
 }
 
 pub fn scan_directory_safe<P: AsRef<Path>>(path: P) -> (u64, u64) {
-    let p = path.as_ref();
-    if !p.exists() {
-        return (0, 0);
-    }
-
-    if p.is_file() {
-        if let Ok(meta) = p.metadata() {
-            return (meta.len(), 1);
-        }
-        return (0, 0);
-    }
-
-    let mut total_size: u64 = 0;
-    let mut file_count: u64 = 0;
-
-    for entry in WalkDir::new(p).into_iter().filter_map(|e| e.ok()) {
-        if entry.file_type().is_file() {
-            if let Ok(meta) = entry.metadata() {
-                total_size += meta.len();
-                file_count += 1;
-            }
-        }
-    }
-
-    (total_size, file_count)
+    count_dir_size_and_files_parallel(path.as_ref())
 }
 
 pub fn scan_shader_caches() -> Result<ShaderScanSummary, AppError> {
     let defs = get_definitions();
-    let mut entries = Vec::new();
-    let mut total_bytes: u64 = 0;
-    let mut total_files: u64 = 0;
 
-    for def in defs {
-        if let Some(path) = (def.path_resolver)() {
-            let path_str = path.to_string_lossy().to_string();
+    let entries: Vec<ShaderCacheEntry> = defs
+        .into_par_iter()
+        .filter_map(|def| {
+            let path = (def.path_resolver)()?;
+            let path_str = path.to_string_lossy().into_owned();
             let exists = path.exists();
             let (size_bytes, file_count) = if exists {
                 scan_directory_safe(&path)
@@ -153,10 +129,7 @@ pub fn scan_shader_caches() -> Result<ShaderScanSummary, AppError> {
                 (0, 0)
             };
 
-            total_bytes += size_bytes;
-            total_files += file_count;
-
-            entries.push(ShaderCacheEntry {
+            Some(ShaderCacheEntry {
                 id: def.id.to_string(),
                 name: def.name.to_string(),
                 vendor: def.vendor.to_string(),
@@ -164,9 +137,12 @@ pub fn scan_shader_caches() -> Result<ShaderScanSummary, AppError> {
                 size_bytes,
                 file_count,
                 exists,
-            });
-        }
-    }
+            })
+        })
+        .collect();
+
+    let total_bytes: u64 = entries.iter().map(|e| e.size_bytes).sum();
+    let total_files: u64 = entries.iter().map(|e| e.file_count).sum();
 
     Ok(ShaderScanSummary {
         entries,
@@ -175,14 +151,108 @@ pub fn scan_shader_caches() -> Result<ShaderScanSummary, AppError> {
     })
 }
 
+#[derive(Default)]
+struct ShaderNukeAcc {
+    bytes_freed: u64,
+    files_removed: u64,
+    skipped_locked_count: u64,
+    errors: Vec<String>,
+}
+
+impl ShaderNukeAcc {
+    fn merge(mut self, mut other: Self) -> Self {
+        self.bytes_freed = self.bytes_freed.saturating_add(other.bytes_freed);
+        self.files_removed = self.files_removed.saturating_add(other.files_removed);
+        self.skipped_locked_count = self
+            .skipped_locked_count
+            .saturating_add(other.skipped_locked_count);
+        self.errors.append(&mut other.errors);
+        self
+    }
+}
+
+fn nuke_shader_dir_parallel(dir: &Path, remove_self: bool) -> ShaderNukeAcc {
+    let mut files: Vec<(String, u64)> = Vec::new();
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+
+    visit_dir_win32(dir, None, |entry| {
+        if entry.is_dir {
+            if entry.is_reparse {
+                let _ = std::fs::remove_dir(dir.join(&entry.name));
+            } else {
+                subdirs.push(dir.join(&entry.name));
+            }
+        } else {
+            files.push((entry.name, entry.size_bytes));
+        }
+    });
+
+    let mut acc = if files.len() < 16 {
+        let mut local = ShaderNukeAcc::default();
+        for (name, file_size) in files {
+            let path = dir.join(name);
+            match std::fs::remove_file(&path) {
+                Ok(_) => {
+                    local.bytes_freed += file_size;
+                    local.files_removed += 1;
+                }
+                Err(err) => {
+                    if err.raw_os_error() == Some(32) {
+                        local.skipped_locked_count += 1;
+                    } else {
+                        local.errors.push(format!("{}: {}", path.display(), err));
+                    }
+                }
+            }
+        }
+        local
+    } else {
+        files
+            .into_par_iter()
+            .fold(ShaderNukeAcc::default, |mut local, (name, file_size)| {
+                let path = dir.join(name);
+                match std::fs::remove_file(&path) {
+                    Ok(_) => {
+                        local.bytes_freed += file_size;
+                        local.files_removed += 1;
+                    }
+                    Err(err) => {
+                        // Raw OS error 32 on Windows is ERROR_SHARING_VIOLATION
+                        if err.raw_os_error() == Some(32) {
+                            local.skipped_locked_count += 1;
+                        } else {
+                            local.errors.push(format!("{}: {}", path.display(), err));
+                        }
+                    }
+                }
+                local
+            })
+            .reduce(ShaderNukeAcc::default, ShaderNukeAcc::merge)
+    };
+
+    if !subdirs.is_empty() {
+        let sub_acc = if subdirs.len() == 1 {
+            nuke_shader_dir_parallel(&subdirs[0], true)
+        } else {
+            subdirs
+                .into_par_iter()
+                .map(|sub| nuke_shader_dir_parallel(&sub, true))
+                .reduce(ShaderNukeAcc::default, ShaderNukeAcc::merge)
+        };
+        acc = acc.merge(sub_acc);
+    }
+
+    if remove_self {
+        let _ = std::fs::remove_dir(dir);
+    }
+
+    acc
+}
+
 pub fn nuke_shader_caches(selected_ids: Option<Vec<String>>) -> Result<ShaderNukeResult, AppError> {
     let defs = get_definitions();
-    let mut bytes_freed: u64 = 0;
-    let mut files_removed: u64 = 0;
-    let mut skipped_locked_count: u64 = 0;
-    let mut errors = Vec::new();
 
-    let target_defs: Vec<&ShaderCacheDefinition> = if let Some(ref ids) = selected_ids {
+    let target_defs: Vec<ShaderCacheDefinition> = if let Some(ref ids) = selected_ids {
         if ids.is_empty() {
             return Ok(ShaderNukeResult {
                 bytes_freed: 0,
@@ -191,57 +261,26 @@ pub fn nuke_shader_caches(selected_ids: Option<Vec<String>>) -> Result<ShaderNuk
                 errors: Vec::new(),
             });
         } else {
-            defs.iter().filter(|d| ids.contains(&d.id.to_string())).collect()
+            defs.into_iter()
+                .filter(|d| ids.iter().any(|id| id == d.id))
+                .collect()
         }
     } else {
-        defs.iter().collect()
+        defs
     };
 
-    for def in target_defs {
-        if let Some(target_dir) = (def.path_resolver)() {
-            if !target_dir.exists() {
-                continue;
-            }
-
-            for entry in WalkDir::new(&target_dir)
-                .contents_first(true)
-                .into_iter()
-                .filter_map(|e| e.ok())
-            {
-                let path = entry.path();
-                if path == target_dir {
-                    continue;
-                }
-
-                if entry.file_type().is_file() {
-                    let file_size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                    match std::fs::remove_file(path) {
-                        Ok(_) => {
-                            bytes_freed += file_size;
-                            files_removed += 1;
-                        }
-                        Err(err) => {
-                            // Raw OS error 32 on Windows is ERROR_SHARING_VIOLATION
-                            if err.raw_os_error() == Some(32) {
-                                skipped_locked_count += 1;
-                            } else {
-                                errors.push(format!("{}: {}", path.display(), err));
-                            }
-                        }
-                    }
-                } else if entry.file_type().is_dir() {
-                    // Try removing empty subfolder, ignore error if still contains locked files
-                    let _ = std::fs::remove_dir(path);
-                }
-            }
-        }
-    }
+    let acc = target_defs
+        .into_par_iter()
+        .filter_map(|def| (def.path_resolver)())
+        .filter(|target_dir| target_dir.exists())
+        .map(|target_dir| nuke_shader_dir_parallel(&target_dir, false))
+        .reduce(ShaderNukeAcc::default, ShaderNukeAcc::merge);
 
     Ok(ShaderNukeResult {
-        bytes_freed,
-        files_removed,
-        skipped_locked_count,
-        errors,
+        bytes_freed: acc.bytes_freed,
+        files_removed: acc.files_removed,
+        skipped_locked_count: acc.skipped_locked_count,
+        errors: acc.errors,
     })
 }
 
@@ -250,6 +289,7 @@ mod tests {
     use super::*;
     use std::fs::File;
     use std::io::Write;
+    use walkdir::WalkDir;
 
     #[test]
     fn test_shader_definitions_present() {

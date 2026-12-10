@@ -1,6 +1,81 @@
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
+use std::sync::OnceLock;
+
+struct CachedSystemPaths {
+    system_root_raw: String,
+    system_drive_root: PathBuf,
+    system_root_trimmed: String,
+    system_root_prefix: String,
+    program_files_trimmed: String,
+    program_files_x86_trimmed: String,
+    program_data_trimmed: String,
+    user_profile_trimmed: Option<String>,
+}
+
+fn cached_system_paths() -> &'static CachedSystemPaths {
+    static CACHE: OnceLock<CachedSystemPaths> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let system_root_raw = std::env::var("SystemRoot")
+            .or_else(|_| std::env::var("WINDIR"))
+            .unwrap_or_else(|_| r"C:\Windows".to_string())
+            .replace('/', "\\");
+        let system_drive_prefix = if system_root_raw.len() >= 2 && system_root_raw.chars().nth(1) == Some(':') {
+            &system_root_raw[..2]
+        } else {
+            "C:"
+        };
+        let system_drive_root = PathBuf::from(format!(r"{}\", system_drive_prefix));
+
+        let system_root_lower = system_root_raw.to_lowercase();
+        let system_root_trimmed = system_root_lower
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&system_root_lower)
+            .trim_end_matches('\\')
+            .to_string();
+        let system_root_prefix = format!("{}\\", system_root_trimmed);
+
+        let program_files_trimmed = std::env::var("ProgramFiles")
+            .unwrap_or_else(|_| r"C:\Program Files".to_string())
+            .replace('/', "\\")
+            .to_lowercase()
+            .trim_end_matches('\\')
+            .to_string();
+
+        let program_files_x86_trimmed = std::env::var("ProgramFiles(x86)")
+            .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string())
+            .replace('/', "\\")
+            .to_lowercase()
+            .trim_end_matches('\\')
+            .to_string();
+
+        let program_data_trimmed = std::env::var("ProgramData")
+            .unwrap_or_else(|_| r"C:\ProgramData".to_string())
+            .replace('/', "\\")
+            .to_lowercase()
+            .trim_end_matches('\\')
+            .to_string();
+
+        let user_profile_trimmed = std::env::var("USERPROFILE").ok().map(|s| {
+            s.replace('/', "\\")
+                .to_lowercase()
+                .trim_end_matches('\\')
+                .to_string()
+        });
+
+        CachedSystemPaths {
+            system_root_raw,
+            system_drive_root,
+            system_root_trimmed,
+            system_root_prefix,
+            program_files_trimmed,
+            program_files_x86_trimmed,
+            program_data_trimmed,
+            user_profile_trimmed,
+        }
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -87,17 +162,9 @@ pub fn resolve_and_normalize_path<P: AsRef<Path>>(path: P) -> PathBuf {
         let unanchored_trimmed = unanchored_str.trim_end_matches('\\');
 
         // Check if unanchored path targets core Windows system names
-        let system_root_str = std::env::var("SystemRoot")
-            .or_else(|_| std::env::var("WINDIR"))
-            .unwrap_or_else(|_| r"C:\Windows".to_string())
-            .replace('/', "\\");
-        let system_root = Path::new(&system_root_str);
-        let system_drive_prefix = if system_root_str.len() >= 2 && system_root_str.chars().nth(1) == Some(':') {
-            &system_root_str[..2]
-        } else {
-            "C:"
-        };
-        let system_drive_root = PathBuf::from(format!(r"{}\", system_drive_prefix));
+        let sys_cache = cached_system_paths();
+        let system_root = Path::new(&sys_cache.system_root_raw);
+        let system_drive_root = &sys_cache.system_drive_root;
 
         if unanchored_trimmed == "system32" || unanchored_trimmed.starts_with(r"system32\")
             || unanchored_trimmed == "syswow64" || unanchored_trimmed.starts_with(r"syswow64\")
@@ -174,9 +241,12 @@ pub fn is_drive_root(s: &str) -> bool {
     false
 }
 
-/// Determines if the given path is a protected Windows operating system directory or file.
-/// Returns `(is_protected, reason)`.
-pub fn is_system_protected_path(path: &Path) -> (bool, Option<&'static str>) {
+/// Determines if the given path (with a precomputed `resolved` path) is a protected Windows OS path.
+/// Avoids redundant `resolve_and_normalize_path` / `canonicalize` syscalls when callers already resolved it.
+pub fn is_system_protected_with_resolved(
+    path: &Path,
+    resolved: &Path,
+) -> (bool, Option<&'static str>) {
     let raw_str = path.to_string_lossy();
     let raw_norm = raw_str.replace('/', "\\").to_lowercase();
     let raw_stripped = raw_norm
@@ -191,7 +261,6 @@ pub fn is_system_protected_path(path: &Path) -> (bool, Option<&'static str>) {
         return (true, Some("Drive root deletion is strictly forbidden"));
     }
 
-    let resolved = resolve_and_normalize_path(path);
     let resolved_str = resolved.to_string_lossy();
     let norm = resolved_str.replace('/', "\\").to_lowercase();
     let norm_stripped = norm
@@ -210,21 +279,13 @@ pub fn is_system_protected_path(path: &Path) -> (bool, Option<&'static str>) {
     let unanchored_str = unanchored.to_string_lossy().replace('/', "\\").to_lowercase();
     let unanchored_trimmed = unanchored_str.trim_end_matches('\\');
 
-    // 2. Windows Root & Subpaths (e.g. C:\Windows, C:\Windows\System32, SysWOW64, WinSxS)
-    let system_root = std::env::var("SystemRoot")
-        .or_else(|_| std::env::var("WINDIR"))
-        .unwrap_or_else(|_| r"C:\Windows".to_string())
-        .replace('/', "\\")
-        .to_lowercase();
-    let system_root_stripped = system_root
-        .strip_prefix(r"\\?\")
-        .unwrap_or(&system_root);
-    let system_root_trimmed = system_root_stripped.trim_end_matches('\\');
+    let sys_cache = cached_system_paths();
 
-    if norm_trimmed == system_root_trimmed
-        || norm_trimmed.starts_with(&format!("{}\\", system_root_trimmed))
-        || raw_trimmed == system_root_trimmed
-        || raw_trimmed.starts_with(&format!("{}\\", system_root_trimmed))
+    // 2. Windows Root & Subpaths (e.g. C:\Windows, C:\Windows\System32, SysWOW64, WinSxS)
+    if norm_trimmed == sys_cache.system_root_trimmed
+        || norm_trimmed.starts_with(&sys_cache.system_root_prefix)
+        || raw_trimmed == sys_cache.system_root_trimmed
+        || raw_trimmed.starts_with(&sys_cache.system_root_prefix)
         || unanchored_trimmed == "windows"
         || unanchored_trimmed.starts_with(r"windows\")
     {
@@ -326,30 +387,12 @@ pub fn is_system_protected_path(path: &Path) -> (bool, Option<&'static str>) {
     }
 
     // 5. Protected Program & System roots (Exact match prevents deleting entire folder)
-    let program_files = std::env::var("ProgramFiles")
-        .unwrap_or_else(|_| r"C:\Program Files".to_string())
-        .replace('/', "\\")
-        .to_lowercase();
-    let program_files_trimmed = program_files.trim_end_matches('\\');
-
-    let program_files_x86 = std::env::var("ProgramFiles(x86)")
-        .unwrap_or_else(|_| r"C:\Program Files (x86)".to_string())
-        .replace('/', "\\")
-        .to_lowercase();
-    let program_files_x86_trimmed = program_files_x86.trim_end_matches('\\');
-
-    let program_data = std::env::var("ProgramData")
-        .unwrap_or_else(|_| r"C:\ProgramData".to_string())
-        .replace('/', "\\")
-        .to_lowercase();
-    let program_data_trimmed = program_data.trim_end_matches('\\');
-
-    if norm_trimmed == program_files_trimmed
-        || norm_trimmed == program_files_x86_trimmed
-        || norm_trimmed == program_data_trimmed
-        || raw_trimmed == program_files_trimmed
-        || raw_trimmed == program_files_x86_trimmed
-        || raw_trimmed == program_data_trimmed
+    if norm_trimmed == sys_cache.program_files_trimmed
+        || norm_trimmed == sys_cache.program_files_x86_trimmed
+        || norm_trimmed == sys_cache.program_data_trimmed
+        || raw_trimmed == sys_cache.program_files_trimmed
+        || raw_trimmed == sys_cache.program_files_x86_trimmed
+        || raw_trimmed == sys_cache.program_data_trimmed
         || unanchored_trimmed == "program files"
         || unanchored_trimmed == "program files (x86)"
         || unanchored_trimmed == "programdata"
@@ -372,9 +415,7 @@ pub fn is_system_protected_path(path: &Path) -> (bool, Option<&'static str>) {
     }
 
     // Protect active user profile directory root itself (e.g. C:\Users\Username)
-    if let Ok(user_profile) = std::env::var("USERPROFILE") {
-        let user_prof_norm = user_profile.replace('/', "\\").to_lowercase();
-        let user_prof_trimmed = user_prof_norm.trim_end_matches('\\');
+    if let Some(ref user_prof_trimmed) = sys_cache.user_profile_trimmed {
         if norm_trimmed == user_prof_trimmed || raw_trimmed == user_prof_trimmed {
             return (true, Some("Deletion of current user profile root is blocked"));
         }
@@ -383,17 +424,19 @@ pub fn is_system_protected_path(path: &Path) -> (bool, Option<&'static str>) {
     (false, None)
 }
 
+/// Determines if the given path is a protected Windows operating system directory or file.
+/// Returns `(is_protected, reason)`.
+pub fn is_system_protected_path(path: &Path) -> (bool, Option<&'static str>) {
+    let resolved = resolve_and_normalize_path(path);
+    is_system_protected_with_resolved(path, &resolved)
+}
+
 /// Evaluates path protection and returns detailed status for frontend consumption.
 pub fn check_path_protection_status<P: AsRef<Path>>(path: P) -> PathProtectionStatus {
     let p = path.as_ref();
     let path_str = p.to_string_lossy().to_string();
     let resolved = resolve_and_normalize_path(p);
-    let raw_check = is_system_protected_path(p);
-    let (is_protected, reason_opt) = if raw_check.0 {
-        raw_check
-    } else {
-        is_system_protected_path(&resolved)
-    };
+    let (is_protected, reason_opt) = is_system_protected_with_resolved(p, &resolved);
 
     let protection_level = if !is_protected {
         "Safe".to_string()
@@ -424,12 +467,7 @@ pub fn check_path_protection_status<P: AsRef<Path>>(path: P) -> PathProtectionSt
 pub fn validate_path_deletion_guardrail<P: AsRef<Path>>(path: P) -> Result<PathBuf, AppError> {
     let p = path.as_ref();
     let resolved = resolve_and_normalize_path(p);
-    let raw_check = is_system_protected_path(p);
-    let (is_protected, reason) = if raw_check.0 {
-        raw_check
-    } else {
-        is_system_protected_path(&resolved)
-    };
+    let (is_protected, reason) = is_system_protected_with_resolved(p, &resolved);
 
     if is_protected {
         let msg = reason.unwrap_or("Protected Windows system component cannot be deleted");

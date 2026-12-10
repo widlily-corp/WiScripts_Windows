@@ -1,12 +1,31 @@
 use crate::error::AppError;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 pub const DEFAULT_MANIFEST_URL: &str =
     "https://raw.githubusercontent.com/widlily-corp/WiScripts_Windows/main/scripts_lib/manifest.json";
+
+static MANIFEST_CACHE: OnceLock<RwLock<Option<ScriptsLibraryManifest>>> = OnceLock::new();
+
+fn manifest_cache() -> &'static RwLock<Option<ScriptsLibraryManifest>> {
+    MANIFEST_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+fn store_cached_manifest(manifest: &ScriptsLibraryManifest) {
+    if let Ok(mut guard) = manifest_cache().write() {
+        *guard = Some(manifest.clone());
+    }
+}
+
+fn clear_cached_manifest() {
+    if let Ok(mut guard) = manifest_cache().write() {
+        *guard = None;
+    }
+}
 
 fn shared_http_client() -> Result<&'static reqwest::Client, AppError> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
@@ -66,6 +85,32 @@ pub struct ScriptsLibraryManifest {
     pub scripts: Vec<ScriptManifestEntry>,
 }
 
+/// Decodes a 64-char hex SHA-256 string into 32 raw bytes without heap allocation.
+fn decode_hex_sha256(hex_str: &str) -> Option<[u8; 32]> {
+    let trimmed = hex_str.trim();
+    if trimmed.len() != 64 {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        let hi = match bytes[i * 2] {
+            b'0'..=b'9' => bytes[i * 2] - b'0',
+            b'a'..=b'f' => bytes[i * 2] - b'a' + 10,
+            b'A'..=b'F' => bytes[i * 2] - b'A' + 10,
+            _ => return None,
+        };
+        let lo = match bytes[i * 2 + 1] {
+            b'0'..=b'9' => bytes[i * 2 + 1] - b'0',
+            b'a'..=b'f' => bytes[i * 2 + 1] - b'a' + 10,
+            b'A'..=b'F' => bytes[i * 2 + 1] - b'A' + 10,
+            _ => return None,
+        };
+        out[i] = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
 /// Computes lowercase hex SHA-256 hash for given bytes.
 pub fn compute_sha256(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -74,46 +119,73 @@ pub fn compute_sha256(bytes: &[u8]) -> String {
 }
 
 /// Verifies script payload against expected SHA-256 hash.
-/// Supports both exact binary match and cross-platform newline / UTF-8 BOM normalization.
+/// Supports both exact binary match and cross-platform newline / UTF-8 BOM normalization
+/// in a single zero-allocation streaming pass.
 pub fn verify_script_hash(bytes: &[u8], expected_hash: &str) -> bool {
-    let expected = expected_hash.trim();
-    if expected.is_empty() {
-        return false;
-    }
+    let expected_bytes = match decode_hex_sha256(expected_hash) {
+        Some(b) => b,
+        None => return false,
+    };
 
-    // 1. Exact raw binary match
-    let direct_hash = compute_sha256(bytes);
-    if direct_hash.eq_ignore_ascii_case(expected) {
+    // 1. Exact raw binary match (no hex formatting allocation)
+    let direct_hash: [u8; 32] = Sha256::digest(bytes).into();
+    if direct_hash == expected_bytes {
         return true;
     }
 
-    // 2. Cross-platform text normalization (LF / CRLF / BOM variations)
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        let clean_text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    // 2. Single-pass cross-platform text normalization (LF / CRLF / UTF-8 BOM)
+    if std::str::from_utf8(bytes).is_ok() {
+        let clean = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
 
-        // Normalized LF (Unix / Git Blob standard)
-        let lf_text = clean_text.replace("\r\n", "\n").replace('\r', "\n");
-        if compute_sha256(lf_text.as_bytes()).eq_ignore_ascii_case(expected) {
-            return true;
+        let mut h_lf = Sha256::new();
+        let mut h_crlf = Sha256::new();
+        let mut h_bom_lf = Sha256::new();
+        let mut h_bom_crlf = Sha256::new();
+
+        h_bom_lf.update([0xEF, 0xBB, 0xBF]);
+        h_bom_crlf.update([0xEF, 0xBB, 0xBF]);
+
+        let mut i = 0;
+        let len = clean.len();
+        while i < len {
+            let start = i;
+            while i < len && clean[i] != b'\r' && clean[i] != b'\n' {
+                i += 1;
+            }
+            if i > start {
+                let chunk = &clean[start..i];
+                h_lf.update(chunk);
+                h_crlf.update(chunk);
+                h_bom_lf.update(chunk);
+                h_bom_crlf.update(chunk);
+            }
+            if i < len {
+                if clean[i] == b'\r' && i + 1 < len && clean[i + 1] == b'\n' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                h_lf.update(b"\n");
+                h_bom_lf.update(b"\n");
+                h_crlf.update(b"\r\n");
+                h_bom_crlf.update(b"\r\n");
+            }
         }
 
-        // Normalized CRLF (Windows standard)
-        let crlf_text = lf_text.replace('\n', "\r\n");
-        if compute_sha256(crlf_text.as_bytes()).eq_ignore_ascii_case(expected) {
+        let lf_digest: [u8; 32] = h_lf.finalize().into();
+        if lf_digest == expected_bytes {
             return true;
         }
-
-        // UTF-8 BOM + CRLF
-        let mut bom_crlf = vec![0xEF, 0xBB, 0xBF];
-        bom_crlf.extend_from_slice(crlf_text.as_bytes());
-        if compute_sha256(&bom_crlf).eq_ignore_ascii_case(expected) {
+        let crlf_digest: [u8; 32] = h_crlf.finalize().into();
+        if crlf_digest == expected_bytes {
             return true;
         }
-
-        // UTF-8 BOM + LF
-        let mut bom_lf = vec![0xEF, 0xBB, 0xBF];
-        bom_lf.extend_from_slice(lf_text.as_bytes());
-        if compute_sha256(&bom_lf).eq_ignore_ascii_case(expected) {
+        let bom_crlf_digest: [u8; 32] = h_bom_crlf.finalize().into();
+        if bom_crlf_digest == expected_bytes {
+            return true;
+        }
+        let bom_lf_digest: [u8; 32] = h_bom_lf.finalize().into();
+        if bom_lf_digest == expected_bytes {
             return true;
         }
     }
@@ -303,12 +375,12 @@ pub fn seed_cache_from_local_project(cache_dir: &Path) -> Result<Option<ScriptsL
             fs::write(cache_dir.join("manifest.json"), clean_content)
                 .map_err(|e| AppError::Io(format!("Failed to write cached manifest: {}", e)))?;
 
-            // Copy scripts
+            // Copy scripts in parallel via rayon
             let scripts_dir = cache_dir.join("scripts");
             fs::create_dir_all(&scripts_dir)
                 .map_err(|e| AppError::Io(format!("Failed to create cached scripts directory: {}", e)))?;
 
-            for entry in &manifest.scripts {
+            manifest.scripts.par_iter().try_for_each(|entry| -> Result<(), AppError> {
                 let rel_path = match sanitize_script_relative_path(&entry.path) {
                     Ok(p) => p,
                     Err(e) => {
@@ -316,7 +388,7 @@ pub fn seed_cache_from_local_project(cache_dir: &Path) -> Result<Option<ScriptsL
                             "[SyncEngine] Local seed skipped script '{}' with invalid path '{}': {}",
                             entry.id, entry.path, e
                         );
-                        continue;
+                        return Ok(());
                     }
                 };
                 let src_script = local_dir.join(&rel_path);
@@ -328,13 +400,13 @@ pub fn seed_cache_from_local_project(cache_dir: &Path) -> Result<Option<ScriptsL
                         })?;
                     }
                     if let Ok(bytes) = fs::read(&src_script) {
-                        let hash = compute_sha256(&bytes);
-                        if hash.eq_ignore_ascii_case(&entry.sha256) {
+                        if verify_script_hash(&bytes, &entry.sha256) {
                             let _ = fs::write(&dest_script, bytes);
                         }
                     }
                 }
-            }
+                Ok(())
+            })?;
 
             return Ok(Some(manifest));
         }
@@ -346,6 +418,12 @@ pub fn seed_cache_from_local_project(cache_dir: &Path) -> Result<Option<ScriptsL
 /// Retrieves the cached scripts library manifest. If cache is empty or corrupt, tries local project seed.
 #[tauri::command]
 pub async fn get_cached_scripts_library() -> Result<ScriptsLibraryManifest, AppError> {
+    if let Ok(guard) = manifest_cache().read() {
+        if let Some(ref cached) = *guard {
+            return Ok(cached.clone());
+        }
+    }
+
     let cached_or_seeded = tauri::async_runtime::spawn_blocking(|| -> Result<Option<ScriptsLibraryManifest>, AppError> {
         let cache_dir = get_scripts_cache_dir()?;
         let cached_manifest_path = cache_dir.join("manifest.json");
@@ -353,12 +431,16 @@ pub async fn get_cached_scripts_library() -> Result<ScriptsLibraryManifest, AppE
         if cached_manifest_path.exists() {
             match fs::read_to_string(&cached_manifest_path) {
                 Ok(content) => match parse_manifest_json(&content) {
-                    Ok(manifest) => return Ok(Some(manifest)),
+                    Ok(manifest) => {
+                        store_cached_manifest(&manifest);
+                        return Ok(Some(manifest));
+                    }
                     Err(e) => {
                         log::warn!(
                             "[SyncEngine] Cached manifest.json is corrupted: {}. Pruning invalid cache and falling back to seed.",
                             e
                         );
+                        clear_cached_manifest();
                         let _ = fs::remove_file(&cached_manifest_path);
                         let cached_etag = cache_dir.join("manifest.etag");
                         if cached_etag.exists() {
@@ -371,13 +453,18 @@ pub async fn get_cached_scripts_library() -> Result<ScriptsLibraryManifest, AppE
                         "[SyncEngine] Failed to read cached manifest: {}. Pruning cache entry.",
                         e
                     );
+                    clear_cached_manifest();
                     let _ = fs::remove_file(&cached_manifest_path);
                 }
             }
         }
 
         // Try seeding from local project folder
-        seed_cache_from_local_project(&cache_dir)
+        let seeded = seed_cache_from_local_project(&cache_dir)?;
+        if let Some(ref m) = seeded {
+            store_cached_manifest(m);
+        }
+        Ok(seeded)
     })
     .await
     .map_err(|e| AppError::System(format!("Join error in get_cached_scripts_library: {}", e)))??;
@@ -556,76 +643,80 @@ pub async fn sync_scripts_library(force: bool) -> Result<ScriptsLibraryManifest,
                 }
             };
 
+            store_cached_manifest(&manifest);
+
             let local_project_dir = get_local_project_scripts_dir();
-            let mut to_download: Vec<(String, PathBuf, String, String)> = Vec::new();
+            let raw_base_trimmed = manifest.raw_base_url.trim_end_matches('/');
 
-            for script in &manifest.scripts {
-                let rel_path = match sanitize_script_relative_path(&script.path) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        log::error!(
-                            "[SyncEngine] Refusing to sync script '{}': invalid/malicious path '{}': {}",
-                            script.id, script.path, e
-                        );
-                        continue;
-                    }
-                };
-
-                let cached_script_path = scripts_cache_dir.join(&rel_path);
-                let mut needs_download = true;
-
-                if cached_script_path.exists() {
-                    if let Ok(bytes) = fs::read(&cached_script_path) {
-                        if verify_script_hash(&bytes, &script.sha256) {
-                            needs_download = false;
-                        } else {
-                            log::warn!(
-                                "[SyncEngine] Script '{}' hash mismatch in cache. Re-fetching.",
-                                script.id
+            // Verify cached/local scripts in parallel via rayon
+            let to_download: Vec<(String, PathBuf, String, String)> = manifest
+                .scripts
+                .par_iter()
+                .filter_map(|script| {
+                    let rel_path = match sanitize_script_relative_path(&script.path) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            log::error!(
+                                "[SyncEngine] Refusing to sync script '{}': invalid/malicious path '{}': {}",
+                                script.id, script.path, e
                             );
-                            let _ = fs::remove_file(&cached_script_path);
+                            return None;
                         }
-                    }
-                }
+                    };
 
-                if needs_download {
-                    let mut copied_local = false;
-                    if let Some(ref local_dir) = local_project_dir {
-                        let local_path = local_dir.join(&rel_path);
-                        if local_path.exists() {
-                            if let Ok(bytes) = fs::read(&local_path) {
-                                if verify_script_hash(&bytes, &script.sha256) {
-                                    if let Some(parent) = cached_script_path.parent() {
-                                        let _ = fs::create_dir_all(parent);
-                                    }
-                                    if fs::write(&cached_script_path, &bytes).is_ok() {
-                                        copied_local = true;
-                                    }
-                                }
+                    let cached_script_path = scripts_cache_dir.join(&rel_path);
+                    let mut needs_download = true;
+
+                    if cached_script_path.exists() {
+                        if let Ok(bytes) = fs::read(&cached_script_path) {
+                            if verify_script_hash(&bytes, &script.sha256) {
+                                needs_download = false;
+                            } else {
+                                log::warn!(
+                                    "[SyncEngine] Script '{}' hash mismatch in cache. Re-fetching.",
+                                    script.id
+                                );
+                                let _ = fs::remove_file(&cached_script_path);
                             }
                         }
                     }
 
-                    if !copied_local {
-                        let forward_slash_path = rel_path
-                            .components()
-                            .map(|c| c.as_os_str().to_string_lossy())
-                            .collect::<Vec<_>>()
-                            .join("/");
-                        let script_url = format!(
-                            "{}/{}",
-                            manifest.raw_base_url.trim_end_matches('/'),
-                            forward_slash_path
-                        );
-                        to_download.push((
-                            script.id.clone(),
-                            cached_script_path,
-                            script_url,
-                            script.sha256.clone(),
-                        ));
+                    if needs_download {
+                        let mut copied_local = false;
+                        if let Some(ref local_dir) = local_project_dir {
+                            let local_path = local_dir.join(&rel_path);
+                            if local_path.exists() {
+                                if let Ok(bytes) = fs::read(&local_path) {
+                                    if verify_script_hash(&bytes, &script.sha256) {
+                                        if let Some(parent) = cached_script_path.parent() {
+                                            let _ = fs::create_dir_all(parent);
+                                        }
+                                        if fs::write(&cached_script_path, &bytes).is_ok() {
+                                            copied_local = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !copied_local {
+                            let forward_slash_path = rel_path
+                                .components()
+                                .map(|c| c.as_os_str().to_string_lossy())
+                                .collect::<Vec<_>>()
+                                .join("/");
+                            let script_url = format!("{}/{}", raw_base_trimmed, forward_slash_path);
+                            return Some((
+                                script.id.clone(),
+                                cached_script_path,
+                                script_url,
+                                script.sha256.clone(),
+                            ));
+                        }
                     }
-                }
-            }
+                    None
+                })
+                .collect();
 
             Ok((manifest, to_download))
         }
@@ -691,19 +782,22 @@ pub async fn sync_scripts_library(force: bool) -> Result<ScriptsLibraryManifest,
 
         if !verified_downloads.is_empty() {
             tauri::async_runtime::spawn_blocking(move || {
-                for (script_id, cached_script_path, bytes) in verified_downloads {
-                    if let Some(parent) = cached_script_path.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    if let Err(e) = fs::write(&cached_script_path, &bytes) {
-                        log::error!(
-                            "[SyncEngine] Failed to write cached script '{}': {}",
-                            script_id, e
-                        );
-                    } else {
-                        log::info!("[SyncEngine] Cached verified script: {}", script_id);
-                    }
-                }
+                verified_downloads.into_par_iter().for_each(
+                    |(script_id, cached_script_path, bytes)| {
+                        if let Some(parent) = cached_script_path.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        if let Err(e) = fs::write(&cached_script_path, &bytes) {
+                            log::error!(
+                                "[SyncEngine] Failed to write cached script '{}': {}",
+                                script_id,
+                                e
+                            );
+                        } else {
+                            log::info!("[SyncEngine] Cached verified script: {}", script_id);
+                        }
+                    },
+                );
             })
             .await
             .map_err(|e| AppError::System(format!("Join error writing synced scripts: {}", e)))?;
@@ -935,6 +1029,30 @@ mod tests {
 
         assert_ne!(expected_hash, tampered_hash);
         assert!(!expected_hash.eq_ignore_ascii_case(&tampered_hash));
+    }
+
+    #[test]
+    fn test_verify_script_hash_crlf_lf_bom_variants() {
+        let lf = b"param()\nWrite-Host 'Hi'\n";
+        let crlf = b"param()\r\nWrite-Host 'Hi'\r\n";
+        let mut bom_lf = vec![0xEF, 0xBB, 0xBF];
+        bom_lf.extend_from_slice(lf);
+        let mut bom_crlf = vec![0xEF, 0xBB, 0xBF];
+        bom_crlf.extend_from_slice(crlf);
+
+        let lf_hash = compute_sha256(lf);
+        let crlf_hash = compute_sha256(crlf);
+        let bom_lf_hash = compute_sha256(&bom_lf);
+        let bom_crlf_hash = compute_sha256(&bom_crlf);
+
+        for expected in [&lf_hash, &crlf_hash, &bom_lf_hash, &bom_crlf_hash] {
+            assert!(verify_script_hash(lf, expected));
+            assert!(verify_script_hash(crlf, expected));
+            assert!(verify_script_hash(&bom_lf, expected));
+            assert!(verify_script_hash(&bom_crlf, expected));
+        }
+        assert!(!verify_script_hash(b"tampered\n", &lf_hash));
+        assert!(!verify_script_hash(lf, "invalid_hex"));
     }
 
     #[test]

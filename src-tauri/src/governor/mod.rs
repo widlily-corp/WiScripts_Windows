@@ -73,8 +73,13 @@ fn get_state() -> Arc<Mutex<GovernorState>> {
 
 fn get_persistent_sys() -> &'static Mutex<sysinfo::System> {
     GOVERNOR_SYS.get_or_init(|| {
-        let mut sys = sysinfo::System::new();
-        sys.refresh_processes();
+        let sys = sysinfo::System::new_with_specifics(
+            sysinfo::RefreshKind::new().with_processes(
+                sysinfo::ProcessRefreshKind::new()
+                    .with_cpu()
+                    .with_memory(),
+            ),
+        );
         Mutex::new(sys)
     })
 }
@@ -355,6 +360,46 @@ pub fn get_process_affinity(pid: u32) -> String {
     }
 }
 
+pub fn get_process_priority_and_affinity(pid: u32) -> (String, String) {
+    #[cfg(target_os = "windows")]
+    {
+        unsafe {
+            let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                Ok(h) => h,
+                Err(_) => return ("NORMAL".to_string(), "All Cores".to_string()),
+            };
+            if handle.is_invalid() {
+                return ("NORMAL".to_string(), "All Cores".to_string());
+            }
+
+            let code = GetPriorityClass(handle);
+            let priority = if code == 0 {
+                "NORMAL".to_string()
+            } else {
+                win32_to_priority_str(code)
+            };
+
+            let mut process_mask: usize = 0;
+            let mut system_mask: usize = 0;
+            let aff_res = GetProcessAffinityMask(handle, &mut process_mask, &mut system_mask);
+            let _ = CloseHandle(handle);
+
+            let affinity = if aff_res.is_ok() && process_mask != 0 {
+                format_assigned_cores(process_mask)
+            } else {
+                "All Cores".to_string()
+            };
+
+            (priority, affinity)
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pid;
+        ("NORMAL".to_string(), "All Cores".to_string())
+    }
+}
+
 pub fn trim_process_working_set_internal(pid: u32) -> Result<u64, String> {
     #[cfg(target_os = "windows")]
     {
@@ -439,49 +484,66 @@ pub fn apply_process_governor_rule(rule: ResourceGovernorRule) -> Result<bool, S
         ));
     }
 
-    let key = clean_name.to_lowercase();
+    let clean_lower = clean_name.to_lowercase();
+    let clean_exe = format!("{}.exe", clean_lower);
+    let key = clean_lower.clone();
     let state_arc = get_state();
-    let mut state = state_arc
-        .lock()
-        .map_err(|e| format!("State lock poison: {}", e))?;
+    {
+        let mut state = state_arc
+            .lock()
+            .map_err(|e| format!("State lock poison: {}", e))?;
+        state.rules.insert(key, rule.clone());
+    }
 
-    state.rules.insert(key, rule.clone());
+    // Collect matching PIDs using persistent sysinfo::System with minimal process refresh outside GOVERNOR_STATE
+    let matching_procs: Vec<(u32, u64)> = {
+        let mut sys = get_persistent_sys()
+            .lock()
+            .map_err(|e| format!("System monitor lock poison: {}", e))?;
+        sys.refresh_processes_specifics(sysinfo::ProcessRefreshKind::new().with_memory());
+        sys.processes()
+            .iter()
+            .filter_map(|(pid, process)| {
+                let p_name = process.name().to_lowercase();
+                if p_name == clean_lower || p_name == clean_exe {
+                    Some((pid.as_u32(), process.memory() / (1024 * 1024)))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    };
 
-    // Enforce rule on currently running processes matching rule.process_name
-    let mut sys = sysinfo::System::new_all();
-    sys.refresh_all();
+    let mut trimmed_total_mb = 0u64;
+    for (pid_u32, mem_mb) in matching_procs {
+        // Set Priority
+        let _ = set_process_priority(pid_u32, &rule.target_priority);
 
-    for (pid, process) in sys.processes() {
-        let p_name = process.name().to_lowercase();
-        if p_name == clean_name.to_lowercase()
-            || p_name == format!("{}.exe", clean_name.to_lowercase())
-        {
-            let pid_u32 = pid.as_u32();
+        // Set Affinity
+        let _ = set_process_affinity(pid_u32, &rule.core_affinity_mask);
 
-            // Set Priority
-            let _ = set_process_priority(pid_u32, &rule.target_priority);
+        // Set Audio endpoint if specified
+        if let Some(ref endpoint_id) = rule.audio_endpoint_id {
+            let _ = crate::audio::set_app_audio_device(
+                pid_u32,
+                endpoint_id,
+                crate::audio::types::AudioFlow::Render,
+            );
+        }
 
-            // Set Affinity
-            let _ = set_process_affinity(pid_u32, &rule.core_affinity_mask);
-
-            // Set Audio endpoint if specified
-            if let Some(ref endpoint_id) = rule.audio_endpoint_id {
-                let _ = crate::audio::set_app_audio_device(
-                    pid_u32,
-                    endpoint_id,
-                    crate::audio::types::AudioFlow::Render,
-                );
-            }
-
-            // Auto memory trim if memory usage exceeds threshold
-            if let Some(thresh_mb) = rule.auto_trim_memory_mb_threshold {
-                let mem_mb = process.memory() / (1024 * 1024);
-                if mem_mb >= thresh_mb {
-                    if let Ok(trimmed) = trim_process_working_set_internal(pid_u32) {
-                        state.total_memory_trimmed_mb += trimmed;
-                    }
+        // Auto memory trim if memory usage exceeds threshold
+        if let Some(thresh_mb) = rule.auto_trim_memory_mb_threshold {
+            if mem_mb >= thresh_mb {
+                if let Ok(trimmed) = trim_process_working_set_internal(pid_u32) {
+                    trimmed_total_mb += trimmed;
                 }
             }
+        }
+    }
+
+    if trimmed_total_mb > 0 {
+        if let Ok(mut state) = state_arc.lock() {
+            state.total_memory_trimmed_mb += trimmed_total_mb;
         }
     }
 
@@ -523,7 +585,11 @@ pub fn get_governor_status() -> Result<GovernorStatus, String> {
         let mut sys = get_persistent_sys()
             .lock()
             .map_err(|e| format!("System monitor lock poison: {}", e))?;
-        sys.refresh_processes();
+        sys.refresh_processes_specifics(
+            sysinfo::ProcessRefreshKind::new()
+                .with_cpu()
+                .with_memory(),
+        );
         sys.processes()
             .iter()
             .map(|(pid, proc_info)| {
@@ -561,21 +627,16 @@ pub fn get_governor_status() -> Result<GovernorStatus, String> {
             .get(&name_lower)
             .or_else(|| rules_snapshot.get(name_no_ext));
 
-        let mut current_priority = if let Some(rule) = matching_rule {
+        let (mut current_priority, assigned_cores) = if let Some(rule) = matching_rule {
             let curr = get_process_priority(pid_u32);
             if curr.to_uppercase() != rule.target_priority.to_uppercase() {
                 let _ = set_process_priority(pid_u32, &rule.target_priority);
             }
-            rule.target_priority.clone()
-        } else {
-            get_process_priority(pid_u32)
-        };
-
-        let assigned_cores = if let Some(rule) = matching_rule {
             let _ = set_process_affinity(pid_u32, &rule.core_affinity_mask);
-            format_assigned_cores(parse_affinity_mask(&rule.core_affinity_mask).unwrap_or(!0))
+            let cores = format_assigned_cores(parse_affinity_mask(&rule.core_affinity_mask).unwrap_or(!0));
+            (rule.target_priority.clone(), cores)
         } else {
-            get_process_affinity(pid_u32)
+            get_process_priority_and_affinity(pid_u32)
         };
 
         // ProBalance Dynamic CPU Spike Suppressor & Restoration (excludes system & foreground processes)

@@ -180,11 +180,18 @@ fn collect_system_info_blocking() -> SystemInfo {
         Err(_) => (0, 0, 0),
     };
 
-    let os_name = sysinfo::System::name().unwrap_or_else(|| "Windows".to_string());
-    let os_version = sysinfo::System::os_version().unwrap_or_else(|| "Unknown".to_string());
-    let os_build = sysinfo::System::kernel_version().unwrap_or_else(|| "Unknown".to_string());
+    static STATIC_OS_INFO: OnceLock<(String, String, String, bool)> = OnceLock::new();
+    let (os_name, os_version, os_build, is_elevated) = STATIC_OS_INFO
+        .get_or_init(|| {
+            (
+                sysinfo::System::name().unwrap_or_else(|| "Windows".to_string()),
+                sysinfo::System::os_version().unwrap_or_else(|| "Unknown".to_string()),
+                sysinfo::System::kernel_version().unwrap_or_else(|| "Unknown".to_string()),
+                check_is_elevated(),
+            )
+        })
+        .clone();
 
-    let is_elevated = check_is_elevated();
     let telemetry_status = probe_telemetry_status();
 
     SystemInfo {
@@ -1818,16 +1825,13 @@ pub async fn create_preflight_snapshot(
         should_create_vss
     );
 
-    let state_snapshot = tauri::async_runtime::spawn_blocking({
+    let state_handle = tauri::async_runtime::spawn_blocking({
         let desc_clone = desc.clone();
         move || state_engine::create_snapshot(desc_clone, Some("pre_optimization".to_string()))
-    })
-    .await
-    .map_err(|e| AppError::Execution(format!("Join error in state snapshot: {}", e)))?
-    .map_err(AppError::Execution)?;
+    });
 
-    let (rp_success, rp_warning, seq_num) = if should_create_vss {
-        tauri::async_runtime::spawn_blocking({
+    let rp_handle = if should_create_vss {
+        Some(tauri::async_runtime::spawn_blocking({
             let desc_clone = format!("WiScripts: {}", desc);
             move || {
                 let runner = crate::runner::RealRunner::new();
@@ -1857,9 +1861,20 @@ pub async fn create_preflight_snapshot(
                     }
                 }
             }
-        })
+        }))
+    } else {
+        None
+    };
+
+    let state_snapshot = state_handle
         .await
-        .map_err(|e| AppError::Execution(format!("Join error in restore point creation: {}", e)))?
+        .map_err(|e| AppError::Execution(format!("Join error in state snapshot: {}", e)))?
+        .map_err(AppError::Execution)?;
+
+    let (rp_success, rp_warning, seq_num) = if let Some(handle) = rp_handle {
+        handle
+            .await
+            .map_err(|e| AppError::Execution(format!("Join error in restore point creation: {}", e)))?
     } else {
         (false, None, None)
     };

@@ -8,8 +8,12 @@ pub use sensors::*;
 
 use crate::error::AppError;
 use serde::{Deserialize, Serialize};
-use std::time::Instant;
-use sysinfo::{Components, Disks, Networks, System};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use sysinfo::{
+    Components, CpuRefreshKind, MemoryRefreshKind, Networks, ProcessRefreshKind, RefreshKind,
+    System,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -34,7 +38,6 @@ pub struct SystemMetricsPayload {
 
 pub struct MetricsCollector {
     sys: System,
-    disks: Disks,
     networks: Networks,
     last_refresh: Instant,
     last_net_rx: u64,
@@ -51,14 +54,16 @@ impl Default for MetricsCollector {
 
 impl MetricsCollector {
     pub fn new() -> Self {
-        let mut sys = System::new_all();
-        sys.refresh_all();
-        let disks = Disks::new_with_refreshed_list();
+        let sys = System::new_with_specifics(
+            RefreshKind::new()
+                .with_cpu(CpuRefreshKind::everything())
+                .with_memory(MemoryRefreshKind::everything())
+                .with_processes(ProcessRefreshKind::new().with_disk_usage()),
+        );
         let networks = Networks::new_with_refreshed_list();
 
         let mut collector = Self {
             sys,
-            disks,
             networks,
             last_refresh: Instant::now(),
             last_net_rx: 0,
@@ -102,8 +107,10 @@ impl MetricsCollector {
     }
 
     pub fn collect(&mut self) -> Result<SystemMetricsPayload, AppError> {
-        self.sys.refresh_all();
-        self.disks.refresh();
+        self.sys.refresh_cpu();
+        self.sys.refresh_memory();
+        self.sys
+            .refresh_processes_specifics(ProcessRefreshKind::new().with_disk_usage());
         self.networks.refresh();
 
         let now = Instant::now();
@@ -182,7 +189,6 @@ impl MetricsCollector {
 pub fn run_command_with_timeout(mut cmd: std::process::Command, timeout: std::time::Duration) -> Option<String> {
     use std::io::Read;
     use std::process::Stdio;
-    use std::time::Instant;
 
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::null());
@@ -202,20 +208,70 @@ pub fn run_command_with_timeout(mut cmd: std::process::Command, timeout: std::ti
         })
     });
 
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let stdout_bytes = reader_handle
-                    .and_then(|h| h.join().ok())
-                    .unwrap_or_default();
-                if status.success() {
-                    return Some(crate::runner::decode_bytes(&stdout_bytes));
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        use windows::Win32::System::Threading::WaitForSingleObject;
+
+        let timeout_ms = timeout
+            .as_millis()
+            .min((u32::MAX - 1) as u128) as u32;
+        let wait_res = unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), timeout_ms) };
+
+        if wait_res == WAIT_OBJECT_0 {
+            let status = match child.wait() {
+                Ok(s) => s,
+                Err(_) => {
+                    if let Some(h) = reader_handle {
+                        let _ = h.join();
+                    }
+                    return None;
                 }
-                return None;
+            };
+            let stdout_bytes = reader_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            if status.success() {
+                return Some(crate::runner::decode_bytes(&stdout_bytes));
             }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
+            return None;
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+        if let Some(h) = reader_handle {
+            let _ = h.join();
+        }
+        return None;
+    }
+
+    #[cfg(not(windows))]
+    {
+        let start = Instant::now();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let stdout_bytes = reader_handle
+                        .and_then(|h| h.join().ok())
+                        .unwrap_or_default();
+                    if status.success() {
+                        return Some(crate::runner::decode_bytes(&stdout_bytes));
+                    }
+                    return None;
+                }
+                Ok(None) => {
+                    if start.elapsed() >= timeout {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        if let Some(h) = reader_handle {
+                            let _ = h.join();
+                        }
+                        return None;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(_) => {
                     let _ = child.kill();
                     let _ = child.wait();
                     if let Some(h) = reader_handle {
@@ -223,15 +279,6 @@ pub fn run_command_with_timeout(mut cmd: std::process::Command, timeout: std::ti
                     }
                     return None;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(25));
-            }
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Some(h) = reader_handle {
-                    let _ = h.join();
-                }
-                return None;
             }
         }
     }
@@ -304,9 +351,42 @@ pub fn parse_wmi_hardware_monitor_json(json_str: &str, provider: &str, prefix: &
     sensors
 }
 
+static LHM_UNAVAILABLE_UNTIL: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+static OHM_UNAVAILABLE_UNTIL: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+const WMI_NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(60);
+
+fn is_wmi_namespace_negatively_cached(cache: &OnceLock<Mutex<Option<Instant>>>) -> bool {
+    let lock = cache.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = lock.lock() {
+        if let Some(until) = *guard {
+            if Instant::now() < until {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn update_wmi_namespace_negative_cache(
+    cache: &OnceLock<Mutex<Option<Instant>>>,
+    sensors_found: bool,
+) {
+    let lock = cache.get_or_init(|| Mutex::new(None));
+    if let Ok(mut guard) = lock.lock() {
+        if sensors_found {
+            *guard = None;
+        } else {
+            *guard = Some(Instant::now() + WMI_NEGATIVE_CACHE_TTL);
+        }
+    }
+}
+
 pub fn query_lhm_wmi_sensors() -> Vec<TemperatureSensorInfo> {
     #[cfg(target_os = "windows")]
     {
+        if is_wmi_namespace_negatively_cached(&LHM_UNAVAILABLE_UNTIL) {
+            return Vec::new();
+        }
         let mut cmd = std::process::Command::new("powershell.exe");
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
@@ -318,16 +398,24 @@ pub fn query_lhm_wmi_sensors() -> Vec<TemperatureSensorInfo> {
         ]);
         let output = run_command_with_timeout(cmd, std::time::Duration::from_secs(2));
 
-        if let Some(json_str) = output {
-            return parse_wmi_hardware_monitor_json(&json_str, "LibreHardwareMonitor WMI", "lhm");
-        }
+        let sensors = output
+            .map(|json_str| {
+                parse_wmi_hardware_monitor_json(&json_str, "LibreHardwareMonitor WMI", "lhm")
+            })
+            .unwrap_or_default();
+        update_wmi_namespace_negative_cache(&LHM_UNAVAILABLE_UNTIL, !sensors.is_empty());
+        return sensors;
     }
+    #[cfg(not(target_os = "windows"))]
     Vec::new()
 }
 
 pub fn query_ohm_wmi_sensors() -> Vec<TemperatureSensorInfo> {
     #[cfg(target_os = "windows")]
     {
+        if is_wmi_namespace_negatively_cached(&OHM_UNAVAILABLE_UNTIL) {
+            return Vec::new();
+        }
         let mut cmd = std::process::Command::new("powershell.exe");
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
@@ -339,10 +427,15 @@ pub fn query_ohm_wmi_sensors() -> Vec<TemperatureSensorInfo> {
         ]);
         let output = run_command_with_timeout(cmd, std::time::Duration::from_secs(2));
 
-        if let Some(json_str) = output {
-            return parse_wmi_hardware_monitor_json(&json_str, "OpenHardwareMonitor WMI", "ohm");
-        }
+        let sensors = output
+            .map(|json_str| {
+                parse_wmi_hardware_monitor_json(&json_str, "OpenHardwareMonitor WMI", "ohm")
+            })
+            .unwrap_or_default();
+        update_wmi_namespace_negative_cache(&OHM_UNAVAILABLE_UNTIL, !sensors.is_empty());
+        return sensors;
     }
+    #[cfg(not(target_os = "windows"))]
     Vec::new()
 }
 
@@ -502,8 +595,13 @@ pub fn query_nvidia_smi_sensors() -> Vec<TemperatureSensorInfo> {
 }
 
 pub fn query_sysinfo_sensors() -> Vec<TemperatureSensorInfo> {
+    static SYSINFO_COMPONENTS: OnceLock<Mutex<Components>> = OnceLock::new();
     let mut sensors = Vec::new();
-    let components = Components::new_with_refreshed_list();
+    let lock = SYSINFO_COMPONENTS.get_or_init(|| Mutex::new(Components::new_with_refreshed_list()));
+    let Ok(mut components) = lock.lock() else {
+        return sensors;
+    };
+    components.refresh();
     for (idx, comp) in components.iter().enumerate() {
         let temp = comp.temperature();
         if is_valid_temperature(temp) {
@@ -791,5 +889,15 @@ mod tests {
             assert_eq!(res, None);
             assert!(elapsed < std::time::Duration::from_secs(2), "Command timeout should terminate within limit, elapsed: {:?}", elapsed);
         }
+    }
+
+    #[test]
+    fn test_wmi_negative_cache_ttl() {
+        let cache: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+        assert!(!is_wmi_namespace_negatively_cached(&cache));
+        update_wmi_namespace_negative_cache(&cache, false);
+        assert!(is_wmi_namespace_negatively_cached(&cache));
+        update_wmi_namespace_negative_cache(&cache, true);
+        assert!(!is_wmi_namespace_negatively_cached(&cache));
     }
 }

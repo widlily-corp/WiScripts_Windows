@@ -15,17 +15,26 @@ pub const NVME_BUFFER_HEADER_SIZE: u32 = 48;
 
 #[cfg(windows)]
 use windows::{
-    core::{s, PCWSTR},
+    core::{s, GUID, PCWSTR},
     Win32::{
-        Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE},
+        Foundation::{
+            CloseHandle, LocalFree, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS,
+            GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL,
+        },
         Storage::FileSystem::{
-            CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+            CreateFileW, GetLogicalDrives, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            OPEN_EXISTING,
         },
         System::{
             IO::DeviceIoControl,
             Ioctl::IOCTL_STORAGE_QUERY_PROPERTY,
             LibraryLoader::{GetModuleHandleA, GetProcAddress},
-            Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+            Power::{
+                PowerDuplicateScheme, PowerEnumerate, PowerGetActiveScheme, PowerReadDescription,
+                PowerReadFriendlyName, PowerSetActiveScheme, ACCESS_SCHEME, GetSystemPowerStatus,
+                SYSTEM_POWER_STATUS,
+            },
+            Registry::HKEY,
         },
     },
 };
@@ -398,8 +407,8 @@ pub fn parse_nvme_health_log(log_bytes: &[u8]) -> Option<StorageDeviceHealth> {
 }
 
 #[cfg(windows)]
-fn query_drive_letters_for_disk(disk_index: u32) -> Vec<String> {
-    let mut letters = Vec::new();
+fn query_all_drive_letters_map() -> std::collections::HashMap<u32, Vec<String>> {
+    let mut map: std::collections::HashMap<u32, Vec<String>> = std::collections::HashMap::new();
     const IOCTL_STORAGE_GET_DEVICE_NUMBER: u32 = 0x002D1080;
 
     #[repr(C)]
@@ -409,8 +418,13 @@ fn query_drive_letters_for_disk(disk_index: u32) -> Vec<String> {
         partition_number: u32,
     }
 
-    for letter in b'A'..=b'Z' {
-        let drive_path = format!("\\\\.\\{}:", letter as char);
+    let logical_mask = unsafe { GetLogicalDrives() };
+    for idx in 0..26u8 {
+        if logical_mask != 0 && (logical_mask & (1 << idx)) == 0 {
+            continue;
+        }
+        let letter = (b'A' + idx) as char;
+        let drive_path = format!("\\\\.\\{}:", letter);
         let wide: Vec<u16> = drive_path.encode_utf16().chain(std::iter::once(0)).collect();
 
         unsafe {
@@ -444,18 +458,46 @@ fn query_drive_letters_for_disk(disk_index: u32) -> Vec<String> {
                     );
                     let _ = CloseHandle(h);
 
-                    if res.is_ok() && dev_num.device_number == disk_index {
-                        letters.push(format!("{}:", letter as char));
+                    if res.is_ok() && dev_num.device_number != u32::MAX {
+                        map.entry(dev_num.device_number)
+                            .or_default()
+                            .push(format!("{}:", letter));
                     }
                 }
             }
         }
     }
-    letters
+    map
 }
 
 #[cfg(windows)]
-fn query_nvme_drive_ioctl(drive_index: u32) -> Option<StorageDeviceHealth> {
+fn physical_drive_exists(drive_index: u32) -> bool {
+    let drive_path = format!("\\\\.\\PhysicalDrive{}", drive_index);
+    let wide: Vec<u16> = drive_path.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        match CreateFileW(
+            PCWSTR(wide.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0),
+            HANDLE::default(),
+        ) {
+            Ok(h) if !h.0.is_null() => {
+                let _ = CloseHandle(h);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(windows)]
+fn query_nvme_drive_ioctl(
+    drive_index: u32,
+    precomputed_letters: Option<&[String]>,
+) -> Option<StorageDeviceHealth> {
     let drive_path = format!("\\\\.\\PhysicalDrive{}", drive_index);
     let drive_path_wide: Vec<u16> = drive_path.encode_utf16().chain(std::iter::once(0)).collect();
 
@@ -581,12 +623,35 @@ fn query_nvme_drive_ioctl(drive_index: u32) -> Option<StorageDeviceHealth> {
             None,
         );
 
+        // 4. Query drive capacity via IOCTL_DISK_GET_LENGTH_INFO (0x0007405C)
+        const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007405C;
+        let mut disk_length: i64 = 0;
+        let mut len_bytes_returned = 0u32;
+        let len_res = DeviceIoControl(
+            handle,
+            IOCTL_DISK_GET_LENGTH_INFO,
+            None,
+            0,
+            Some(&mut disk_length as *mut i64 as *mut std::ffi::c_void),
+            std::mem::size_of::<i64>() as u32,
+            Some(&mut len_bytes_returned),
+            None,
+        );
+
         let _ = CloseHandle(handle);
 
         if ioctl_res.is_ok() && bytes_returned >= NVME_BUFFER_HEADER_SIZE + 512 {
             if let Some(mut health) = parse_nvme_health_log(&query.data) {
                 health.device_id = drive_path;
-                health.drive_letters = query_drive_letters_for_disk(drive_index);
+                health.drive_letters = match precomputed_letters {
+                    Some(letters) => letters.to_vec(),
+                    None => query_all_drive_letters_map()
+                        .remove(&drive_index)
+                        .unwrap_or_default(),
+                };
+                if len_res.is_ok() && disk_length > 0 {
+                    health.size_bytes = disk_length as u64;
+                }
 
                 // Populate from Identify Controller data if available (requires up to offset 516 for VER)
                 if id_res.is_ok() && id_bytes_returned >= NVME_BUFFER_HEADER_SIZE + 516 {
@@ -659,7 +724,10 @@ fn query_nvme_drive_ioctl(drive_index: u32) -> Option<StorageDeviceHealth> {
 }
 
 #[cfg(windows)]
-fn query_powershell_physical_disks() -> Vec<StorageDeviceHealth> {
+fn query_powershell_physical_disks(
+    precomputed_nvme: Option<&std::collections::HashMap<u32, StorageDeviceHealth>>,
+    precomputed_letters: Option<&std::collections::HashMap<u32, Vec<String>>>,
+) -> Vec<StorageDeviceHealth> {
     use std::os::windows::process::CommandExt;
     let mut cmd = Command::new("powershell.exe");
     cmd.creation_flags(0x08000000);
@@ -738,9 +806,15 @@ fn query_powershell_physical_disks() -> Vec<StorageDeviceHealth> {
 
         let dev_num: Option<u32> = dev_id_raw.parse::<u32>().ok();
 
-        // If IOCTL query succeeds (e.g. running as Administrator on NVMe drive),
-        // enrich with low-level NVMe SMART log page while preserving model and bus type.
-        let mut health_info = dev_num.and_then(query_nvme_drive_ioctl);
+        // Reuse precomputed NVMe IOCTL telemetry if available, else query IOCTL (when elevated)
+        let mut health_info = dev_num.and_then(|idx| {
+            if let Some(cached) = precomputed_nvme.and_then(|m| m.get(&idx)) {
+                Some(cached.clone())
+            } else {
+                let letters = precomputed_letters.and_then(|m| m.get(&idx).map(|v| v.as_slice()));
+                query_nvme_drive_ioctl(idx, letters)
+            }
+        });
 
         if let Some(ref mut hi) = health_info {
             if hi.model == "NVMe SSD" && !friendly_name.is_empty() {
@@ -885,13 +959,49 @@ fn query_powershell_physical_disks() -> Vec<StorageDeviceHealth> {
     drives
 }
 
+#[cfg(windows)]
+pub fn get_storage_devices_health_blocking() -> Result<Vec<StorageDeviceHealth>, AppError> {
+    // 1. Precompute logical drive letter -> PhysicalDrive index map in one pass
+    let letters_map = query_all_drive_letters_map();
+
+    // 2. Attempt native DeviceIoControl (NVMe SMART) across existing PhysicalDrive0..15 BEFORE spawning PowerShell.
+    // Preserves AGENTS.md §3 Zero-Mock invariant: if non-elevated or any drive cannot be read via IOCTL
+    // (e.g. SATA/USB/RAID), gracefully fall back to Get-PhysicalDisk + Get-StorageReliabilityCounter.
+    let mut native_map: std::collections::HashMap<u32, StorageDeviceHealth> =
+        std::collections::HashMap::new();
+    let mut ordered_native: Vec<StorageDeviceHealth> = Vec::new();
+    let mut all_existing_drives_covered = true;
+
+    for drive_index in 0..16u32 {
+        if !physical_drive_exists(drive_index) {
+            continue;
+        }
+        let letters = letters_map.get(&drive_index).map(|v| v.as_slice());
+        if let Some(health) = query_nvme_drive_ioctl(drive_index, letters) {
+            native_map.insert(drive_index, health.clone());
+            ordered_native.push(health);
+        } else {
+            all_existing_drives_covered = false;
+        }
+    }
+
+    if !ordered_native.is_empty() && all_existing_drives_covered {
+        return Ok(ordered_native);
+    }
+
+    Ok(query_powershell_physical_disks(
+        Some(&native_map),
+        Some(&letters_map),
+    ))
+}
+
 #[tauri::command]
-pub fn get_storage_devices_health() -> Result<Vec<StorageDeviceHealth>, AppError> {
+pub async fn get_storage_devices_health() -> Result<Vec<StorageDeviceHealth>, AppError> {
     #[cfg(windows)]
     {
-        // Zero-Mock Policy (AGENTS.md §3): return authentic PowerShell/IOCTL telemetry only,
-        // never fabricate synthetic 100%/Healthy SMART fallback entries from logical volumes.
-        Ok(query_powershell_physical_disks())
+        tauri::async_runtime::spawn_blocking(get_storage_devices_health_blocking)
+            .await
+            .map_err(|e| AppError::Execution(format!("Join error in get_storage_devices_health: {}", e)))?
     }
     #[cfg(not(windows))]
     {
@@ -972,7 +1082,13 @@ fn query_wmi_battery_extras() -> WmiBatteryExtras {
 }
 
 #[tauri::command]
-pub fn get_battery_health_analytics() -> Result<BatteryHealthAnalytics, AppError> {
+pub async fn get_battery_health_analytics() -> Result<BatteryHealthAnalytics, AppError> {
+    tauri::async_runtime::spawn_blocking(get_battery_health_analytics_blocking)
+        .await
+        .map_err(|e| AppError::Execution(format!("Join error in get_battery_health_analytics: {}", e)))?
+}
+
+fn get_battery_health_analytics_blocking() -> Result<BatteryHealthAnalytics, AppError> {
     #[cfg(windows)]
     {
         let mut sys_power = SYSTEM_POWER_STATUS::default();
@@ -1137,10 +1253,223 @@ pub fn parse_powercfg_list(output_text: &str) -> Vec<PowerSchemeInfo> {
     schemes
 }
 
+#[cfg(windows)]
+fn format_guid_lowercase(g: &GUID) -> String {
+    format!(
+        "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        g.data1,
+        g.data2,
+        g.data3,
+        g.data4[0],
+        g.data4[1],
+        g.data4[2],
+        g.data4[3],
+        g.data4[4],
+        g.data4[5],
+        g.data4[6],
+        g.data4[7],
+    )
+}
+
+pub fn parse_guid_str(guid_str: &str) -> Option<GUID> {
+    let clean = guid_str.trim().trim_start_matches('{').trim_end_matches('}');
+    let parts: Vec<&str> = clean.split('-').collect();
+    if parts.len() != 5
+        || parts[0].len() != 8
+        || parts[1].len() != 4
+        || parts[2].len() != 4
+        || parts[3].len() != 4
+        || parts[4].len() != 12
+    {
+        return None;
+    }
+
+    let d1 = u32::from_str_radix(parts[0], 16).ok()?;
+    let d2 = u16::from_str_radix(parts[1], 16).ok()?;
+    let d3 = u16::from_str_radix(parts[2], 16).ok()?;
+    let d4_hi = u16::from_str_radix(parts[3], 16).ok()?;
+    let d4_lo = u64::from_str_radix(parts[4], 16).ok()?;
+
+    let d4 = [
+        (d4_hi >> 8) as u8,
+        (d4_hi & 0xFF) as u8,
+        ((d4_lo >> 40) & 0xFF) as u8,
+        ((d4_lo >> 32) & 0xFF) as u8,
+        ((d4_lo >> 24) & 0xFF) as u8,
+        ((d4_lo >> 16) & 0xFF) as u8,
+        ((d4_lo >> 8) & 0xFF) as u8,
+        (d4_lo & 0xFF) as u8,
+    ];
+
+    Some(GUID::from_values(d1, d2, d3, d4))
+}
+
+#[cfg(windows)]
+fn read_power_scheme_utf16(
+    scheme_guid: &GUID,
+    is_description: bool,
+) -> Option<String> {
+    unsafe {
+        let mut buf = vec![0u8; 512];
+        let mut buf_size = buf.len() as u32;
+        let err = if is_description {
+            PowerReadDescription(
+                HKEY::default(),
+                Some(scheme_guid),
+                None,
+                None,
+                Some(buf.as_mut_ptr()),
+                &mut buf_size,
+            )
+        } else {
+            PowerReadFriendlyName(
+                HKEY::default(),
+                Some(scheme_guid),
+                None,
+                None,
+                Some(buf.as_mut_ptr()),
+                &mut buf_size,
+            )
+        };
+
+        let final_size = if err == ERROR_MORE_DATA && buf_size > buf.len() as u32 {
+            buf.resize(buf_size as usize, 0);
+            let mut retry_size = buf.len() as u32;
+            let err2 = if is_description {
+                PowerReadDescription(
+                    HKEY::default(),
+                    Some(scheme_guid),
+                    None,
+                    None,
+                    Some(buf.as_mut_ptr()),
+                    &mut retry_size,
+                )
+            } else {
+                PowerReadFriendlyName(
+                    HKEY::default(),
+                    Some(scheme_guid),
+                    None,
+                    None,
+                    Some(buf.as_mut_ptr()),
+                    &mut retry_size,
+                )
+            };
+            if err2 != ERROR_SUCCESS {
+                return None;
+            }
+            retry_size as usize
+        } else if err == ERROR_SUCCESS {
+            buf_size as usize
+        } else {
+            return None;
+        };
+
+        let u16_len = final_size / 2;
+        if u16_len == 0 {
+            return None;
+        }
+        let wide: Vec<u16> = buf[..u16_len * 2]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let text = String::from_utf16_lossy(&wide)
+            .trim_end_matches('\0')
+            .trim()
+            .to_string();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn query_power_schemes_native() -> Result<Vec<PowerSchemeInfo>, String> {
+    unsafe {
+        let mut active_ptr: *mut GUID = std::ptr::null_mut();
+        let active_guid = if PowerGetActiveScheme(HKEY::default(), &mut active_ptr) == ERROR_SUCCESS
+            && !active_ptr.is_null()
+        {
+            let g = *active_ptr;
+            let _ = LocalFree(HLOCAL(active_ptr as *mut std::ffi::c_void));
+            Some(g)
+        } else {
+            None
+        };
+
+        let mut schemes = Vec::new();
+        let mut index = 0u32;
+
+        loop {
+            let mut guid = GUID::zeroed();
+            let mut buf_size = std::mem::size_of::<GUID>() as u32;
+            let res = PowerEnumerate(
+                HKEY::default(),
+                None,
+                None,
+                ACCESS_SCHEME,
+                index,
+                Some(&mut guid as *mut GUID as *mut u8),
+                &mut buf_size,
+            );
+
+            if res == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if res != ERROR_SUCCESS {
+                if index == 0 {
+                    return Err(format!("PowerEnumerate failed with code {}", res.0));
+                }
+                break;
+            }
+
+            let guid_str = format_guid_lowercase(&guid);
+            let name = read_power_scheme_utf16(&guid, false)
+                .unwrap_or_else(|| "Power Scheme".to_string());
+            let is_active = active_guid.map(|ag| ag == guid).unwrap_or(false);
+            let is_ultimate = guid_str.eq_ignore_ascii_case("e9a42b02-d5df-448d-aa00-03f14749eb61")
+                || name.to_lowercase().contains("ultimate performance")
+                || name.to_lowercase().contains("максимальная производительность");
+            let description = read_power_scheme_utf16(&guid, true).unwrap_or_else(|| {
+                if is_ultimate {
+                    "Provides ultimate performance on high-end PCs by eliminating micro-latencies and throttling.".to_string()
+                } else {
+                    format!("Standard Windows power scheme ({})", name)
+                }
+            });
+
+            schemes.push(PowerSchemeInfo {
+                guid: guid_str,
+                name,
+                description,
+                is_active,
+                is_ultimate_performance: is_ultimate,
+            });
+
+            index += 1;
+        }
+
+        Ok(schemes)
+    }
+}
+
 #[tauri::command]
-pub fn get_power_schemes() -> Result<Vec<PowerSchemeInfo>, AppError> {
+pub async fn get_power_schemes() -> Result<Vec<PowerSchemeInfo>, AppError> {
+    tauri::async_runtime::spawn_blocking(get_power_schemes_blocking)
+        .await
+        .map_err(|e| AppError::Execution(format!("Join error in get_power_schemes: {}", e)))?
+}
+
+fn get_power_schemes_blocking() -> Result<Vec<PowerSchemeInfo>, AppError> {
     #[cfg(windows)]
     {
+        if let Ok(native_schemes) = query_power_schemes_native() {
+            if !native_schemes.is_empty() {
+                return Ok(native_schemes);
+            }
+        }
+
         let output = Command::new("powercfg")
             .creation_flags(CREATE_NO_WINDOW)
             .arg("/list")
@@ -1199,16 +1528,30 @@ pub fn get_power_schemes() -> Result<Vec<PowerSchemeInfo>, AppError> {
 }
 
 #[tauri::command]
-pub fn set_active_power_scheme(scheme_guid: String) -> Result<bool, AppError> {
-    if scheme_guid.trim().is_empty() {
+pub async fn set_active_power_scheme(scheme_guid: String) -> Result<bool, AppError> {
+    tauri::async_runtime::spawn_blocking(move || set_active_power_scheme_blocking(scheme_guid))
+        .await
+        .map_err(|e| AppError::Execution(format!("Join error in set_active_power_scheme: {}", e)))?
+}
+
+fn set_active_power_scheme_blocking(scheme_guid: String) -> Result<bool, AppError> {
+    let trimmed_guid = scheme_guid.trim();
+    if trimmed_guid.is_empty() {
         return Err(AppError::InvalidConfig("Scheme GUID cannot be empty".to_string()));
     }
 
     #[cfg(windows)]
     {
+        if let Some(parsed_guid) = parse_guid_str(trimmed_guid) {
+            let res = unsafe { PowerSetActiveScheme(HKEY::default(), Some(&parsed_guid)) };
+            if res == ERROR_SUCCESS {
+                return Ok(true);
+            }
+        }
+
         let output = Command::new("powercfg")
             .creation_flags(CREATE_NO_WINDOW)
-            .args(["/setactive", &scheme_guid])
+            .args(["/setactive", trimmed_guid])
             .output()
             .map_err(|e| AppError::System(format!("Failed to execute powercfg /setactive: {}", e)))?;
 
@@ -1226,38 +1569,70 @@ pub fn set_active_power_scheme(scheme_guid: String) -> Result<bool, AppError> {
 }
 
 #[tauri::command]
-pub fn enable_ultimate_performance_scheme() -> Result<PowerSchemeInfo, AppError> {
+pub async fn enable_ultimate_performance_scheme() -> Result<PowerSchemeInfo, AppError> {
+    tauri::async_runtime::spawn_blocking(enable_ultimate_performance_scheme_blocking)
+        .await
+        .map_err(|e| {
+            AppError::Execution(format!("Join error in enable_ultimate_performance_scheme: {}", e))
+        })?
+}
+
+fn enable_ultimate_performance_scheme_blocking() -> Result<PowerSchemeInfo, AppError> {
     const ULTIMATE_GUID: &str = "e9a42b02-d5df-448d-aa00-03f14749eb61";
 
     #[cfg(windows)]
     {
-        // 1. Check if already present
-        let current_schemes = get_power_schemes().unwrap_or_default();
+        // 1. Check if already present via native PowrProf
+        let current_schemes = get_power_schemes_blocking().unwrap_or_default();
         let existing = current_schemes.iter().find(|s| s.is_ultimate_performance);
 
         let target_guid = if let Some(scheme) = existing {
             scheme.guid.clone()
         } else {
-            // Duplicate the well-known Ultimate Performance scheme
-            let dup_output = Command::new("powercfg")
-                .creation_flags(CREATE_NO_WINDOW)
-                .args(["-duplicatescheme", ULTIMATE_GUID])
-                .output()
-                .map_err(|e| AppError::System(format!("Failed to duplicate Ultimate Performance scheme: {}", e)))?;
+            let mut duplicated_native: Option<String> = None;
+            if let Some(src_guid) = parse_guid_str(ULTIMATE_GUID) {
+                unsafe {
+                    let mut dest_ptr: *mut GUID = std::ptr::null_mut();
+                    if PowerDuplicateScheme(HKEY::default(), &src_guid, &mut dest_ptr)
+                        == ERROR_SUCCESS
+                        && !dest_ptr.is_null()
+                    {
+                        let dest_guid = *dest_ptr;
+                        let _ = LocalFree(HLOCAL(dest_ptr as *mut std::ffi::c_void));
+                        duplicated_native = Some(format_guid_lowercase(&dest_guid));
+                    }
+                }
+            }
 
-            let dup_text = String::from_utf8_lossy(&dup_output.stdout);
-            // Parse newly created GUID from output
-            let parsed_guid = dup_text
-                .split_whitespace()
-                .find(|word| word.len() == 36 && word.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
-                .unwrap_or(ULTIMATE_GUID)
-                .to_string();
+            if let Some(guid) = duplicated_native {
+                guid
+            } else {
+                // Safe fallback to powercfg -duplicatescheme
+                let dup_output = Command::new("powercfg")
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .args(["-duplicatescheme", ULTIMATE_GUID])
+                    .output()
+                    .map_err(|e| {
+                        AppError::System(format!(
+                            "Failed to duplicate Ultimate Performance scheme: {}",
+                            e
+                        ))
+                    })?;
 
-            parsed_guid
+                let dup_text = String::from_utf8_lossy(&dup_output.stdout);
+                dup_text
+                    .split_whitespace()
+                    .find(|word| {
+                        word.len() == 36
+                            && word.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+                    })
+                    .unwrap_or(ULTIMATE_GUID)
+                    .to_string()
+            }
         };
 
         // 2. Activate the scheme
-        let _ = set_active_power_scheme(target_guid.clone())?;
+        let _ = set_active_power_scheme_blocking(target_guid.clone())?;
 
         Ok(PowerSchemeInfo {
             guid: target_guid,
@@ -1436,5 +1811,25 @@ GUID схемы питания: e9a42b02-d5df-448d-aa00-03f14749eb61  (Ultimate 
         assert_eq!(compute_battery_wear_percent(Some(60000), Some(60000)), Some(0.0));
         let wear = compute_battery_wear_percent(Some(100_000), Some(85_000)).unwrap();
         assert!((wear - 15.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_parse_guid_str_roundtrip() {
+        let g = parse_guid_str("e9a42b02-d5df-448d-aa00-03f14749eb61").expect("valid GUID");
+        assert_eq!(g.data1, 0xe9a42b02);
+        assert_eq!(g.data2, 0xd5df);
+        assert_eq!(g.data3, 0x448d);
+        assert_eq!(g.data4, [0xaa, 0x00, 0x03, 0xf1, 0x47, 0x49, 0xeb, 0x61]);
+        #[cfg(windows)]
+        assert_eq!(format_guid_lowercase(&g), "e9a42b02-d5df-448d-aa00-03f14749eb61");
+        assert!(parse_guid_str("not-a-guid").is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_query_power_schemes_native_succeeds() {
+        let schemes = query_power_schemes_native().expect("PowrProf PowerEnumerate should succeed");
+        assert!(!schemes.is_empty(), "Expected at least one Windows power scheme");
+        assert!(schemes.iter().any(|s| s.is_active), "Expected an active Windows power scheme");
     }
 }

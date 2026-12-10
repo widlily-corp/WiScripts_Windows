@@ -178,7 +178,17 @@ fn split_arguments(args_str: &str) -> Vec<String> {
 
 /// Expands Windows environment variables like `%ProgramFiles%` in a path string.
 pub fn expand_env_vars(input: &str) -> String {
-    let mut result = String::new();
+    expand_env_vars_with_cache(input, None)
+}
+
+fn expand_env_vars_with_cache(
+    input: &str,
+    env_cache: Option<&std::collections::HashMap<String, String>>,
+) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let mut result = String::with_capacity(input.len());
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '%' {
@@ -193,7 +203,12 @@ pub fn expand_env_vars(input: &str) -> String {
                 var_name.push(next_c);
             }
             if closed && !var_name.is_empty() {
-                if let Ok(val) = std::env::var(&var_name) {
+                let resolved = if let Some(cache) = env_cache {
+                    cache.get(&var_name.to_ascii_uppercase()).cloned()
+                } else {
+                    std::env::var(&var_name).ok()
+                };
+                if let Some(val) = resolved {
                     result.push_str(&val);
                 } else {
                     result.push('%');
@@ -218,9 +233,18 @@ pub fn check_is_ghost(
     quiet_uninstall_string: Option<&str>,
     install_location: Option<&str>,
 ) -> bool {
+    check_is_ghost_with_env(uninstall_string, quiet_uninstall_string, install_location, None)
+}
+
+fn check_is_ghost_with_env(
+    uninstall_string: Option<&str>,
+    quiet_uninstall_string: Option<&str>,
+    install_location: Option<&str>,
+    env_cache: Option<&std::collections::HashMap<String, String>>,
+) -> bool {
     // 1. Check install_location if present and non-empty
     if let Some(loc) = install_location {
-        let trimmed_loc = expand_env_vars(loc.trim().trim_matches('"'));
+        let trimmed_loc = expand_env_vars_with_cache(loc.trim().trim_matches('"'), env_cache);
         if !trimmed_loc.is_empty() {
             let p = std::path::Path::new(&trimmed_loc);
             if p.is_absolute() && !p.exists() {
@@ -241,7 +265,7 @@ pub fn check_is_ghost(
             && !prog_lower.ends_with("cmd.exe")
             && !prog_lower.ends_with("powershell.exe")
         {
-            let expanded_prog = expand_env_vars(prog.trim().trim_matches('"'));
+            let expanded_prog = expand_env_vars_with_cache(prog.trim().trim_matches('"'), env_cache);
             let path = std::path::Path::new(&expanded_prog);
             if path.is_absolute() {
                 if !path.exists() && !path.with_extension("exe").exists() {
@@ -346,12 +370,6 @@ pub fn get_installed_apps() -> Result<Vec<InstalledApp>, AppError> {
 
                 let id = format!("{}_{}", key_name, clean_name.replace(' ', "_"));
 
-                let is_ghost = check_is_ghost(
-                    uninstall_string.as_deref(),
-                    quiet_uninstall_string.as_deref(),
-                    install_location.as_deref(),
-                );
-
                 apps.push(InstalledApp {
                     id,
                     name: clean_name.to_string(),
@@ -365,10 +383,24 @@ pub fn get_installed_apps() -> Result<Vec<InstalledApp>, AppError> {
                     install_location,
                     registry_path: format!(r"{}\{}", display_base_path, key_name),
                     is_system_component,
-                    is_ghost,
+                    is_ghost: false,
                 });
             }
         }
+
+        // Snapshot env vars once and run filesystem ghost checks in parallel via rayon
+        use rayon::prelude::*;
+        let env_cache: std::collections::HashMap<String, String> = std::env::vars()
+            .map(|(k, v)| (k.to_ascii_uppercase(), v))
+            .collect();
+        apps.par_iter_mut().for_each(|app| {
+            app.is_ghost = check_is_ghost_with_env(
+                app.uninstall_string.as_deref(),
+                app.quiet_uninstall_string.as_deref(),
+                app.install_location.as_deref(),
+                Some(&env_cache),
+            );
+        });
 
         // Deduplicate by (name, version), preferring non-ghost entries
         let mut deduplicated: Vec<InstalledApp> = Vec::new();
@@ -948,6 +980,16 @@ mod tests {
                 "REMOVE=ALL"
             ]
         );
+    }
+
+    #[test]
+    fn test_expand_env_vars_with_cache() {
+        let mut cache = std::collections::HashMap::new();
+        cache.insert("PROGRAMFILES".to_string(), "C:\\Program Files".to_string());
+        let expanded = expand_env_vars_with_cache("%ProgramFiles%\\App\\uninst.exe", Some(&cache));
+        assert_eq!(expanded, "C:\\Program Files\\App\\uninst.exe");
+        let unchanged = expand_env_vars_with_cache("C:\\Plain\\Path\\app.exe", Some(&cache));
+        assert_eq!(unchanged, "C:\\Plain\\Path\\app.exe");
     }
 }
 

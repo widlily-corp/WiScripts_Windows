@@ -119,8 +119,8 @@ pub(crate) fn decode_data_runs(runlist: &[u8]) -> Option<Vec<(i64, u64)>> {
         pos += len_bytes;
 
         if off_bytes == 0 {
-            // Sparse run: skip
-            continue;
+            // Sparse $MFT $DATA runs cannot be mapped linearly without FRN drift -> trigger fallback
+            return None;
         }
 
         let mut lcn_delta_u = 0u64;
@@ -469,6 +469,9 @@ pub(crate) fn try_scan_ntfs_mft(
             break;
         }
         if attr_type == ATTR_DATA && rec0_buf[pos + 8] != 0 && rec0_buf[pos + 9] == 0 {
+            if attr_len < 34 {
+                return None;
+            }
             let run_off = read_u16(&rec0_buf, pos + 32) as usize;
             if pos + run_off < pos + attr_len {
                 mft_runs = decode_data_runs(&rec0_buf[pos + run_off..pos + attr_len]);
@@ -521,6 +524,9 @@ pub(crate) fn try_scan_ntfs_mft(
             }
 
             let usable_bytes = (to_read as usize / record_size) * record_size;
+            if usable_bytes == 0 {
+                return None;
+            }
             let base_frn_for_chunk = current_frn;
 
             let chunk_parsed: Vec<ParsedMftRecord> = slice[..usable_bytes]
@@ -636,6 +642,7 @@ pub(crate) fn try_scan_ntfs_mft(
     while let Some((idx, d)) = stack.pop() {
         if reparse_arena_flags[idx] {
             arena[idx].sub_dirs.clear();
+            depths[idx] = usize::MAX;
             continue;
         }
         if fast_drilldown && d > 0 {
@@ -652,6 +659,7 @@ pub(crate) fn try_scan_ntfs_mft(
             };
             if should_prune {
                 arena[idx].sub_dirs.clear();
+                depths[idx] = usize::MAX;
                 continue;
             }
         }
@@ -782,6 +790,10 @@ mod tests {
         let runlist = [0x11u8, 0x10, 0x20, 0x11, 0x08, 0xF0, 0x00];
         let runs = decode_data_runs(&runlist).unwrap();
         assert_eq!(runs, vec![(32, 16), (16, 8)]);
+
+        // Sparse run (off_bytes == 0) must return None to trigger safe FindFirstFileExW fallback
+        let sparse_runlist = [0x01u8, 0x10, 0x00];
+        assert!(decode_data_runs(&sparse_runlist).is_none());
     }
 
     #[test]

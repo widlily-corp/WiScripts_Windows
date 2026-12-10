@@ -275,6 +275,63 @@ export function isProgressUpdate(
 
 const MAX_SCRIPT_LOG_LINES = 2000;
 
+let pendingOutputQueue: ScriptOutputLinePayload[] = [];
+let pendingOutputTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingOutputRaf: number | null = null;
+
+function appendOutputPayloads(
+  logs: ScriptOutputLine[],
+  payloads: ScriptOutputLinePayload[]
+): ScriptOutputLine[] {
+  if (payloads.length === 0) return logs;
+  const timestamp = new Date().toLocaleTimeString();
+  const nextLogs = [...logs];
+
+  for (const payload of payloads) {
+    const rawLine = payload.line ?? '';
+    const rawHasCarriageReturn = rawLine.includes('\r');
+
+    let cleanLine = rawLine;
+    if (rawHasCarriageReturn) {
+      const parts = rawLine.split('\r').filter((p) => p.length > 0);
+      cleanLine = parts.length > 0 ? parts[parts.length - 1] : '';
+    }
+    cleanLine = cleanLine.replace(/[\r\n]+$/, '');
+
+    if (!cleanLine && rawHasCarriageReturn) {
+      continue;
+    }
+
+    const lastEntry = nextLogs.length > 0 ? nextLogs[nextLogs.length - 1] : null;
+    if (
+      lastEntry &&
+      isProgressUpdate(
+        lastEntry.line,
+        cleanLine,
+        lastEntry.stream === payload.stream,
+        rawHasCarriageReturn
+      )
+    ) {
+      nextLogs[nextLogs.length - 1] = {
+        ...lastEntry,
+        line: cleanLine,
+        timestamp,
+      };
+    } else {
+      nextLogs.push({
+        id: `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
+        line: cleanLine,
+        stream: payload.stream,
+        timestamp,
+      });
+    }
+  }
+
+  return nextLogs.length > MAX_SCRIPT_LOG_LINES
+    ? nextLogs.slice(-MAX_SCRIPT_LOG_LINES)
+    : nextLogs;
+}
+
 const DEFAULT_SCRIPT_CONTENT = `# WiScripts Windows Custom PowerShell Script
 # Runs with elevated Administrator privileges
 
@@ -284,6 +341,41 @@ Write-Host "Diagnostic completed successfully." -ForegroundColor Green
 `;
 
 export const createScriptRunnerSlice: StateCreator<AppState, [], [], ScriptRunnerSlice> = (set, get) => {
+  const flushPendingOutputLines = () => {
+    if (pendingOutputTimer !== null) {
+      clearTimeout(pendingOutputTimer);
+      pendingOutputTimer = null;
+    }
+    if (pendingOutputRaf !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingOutputRaf);
+      pendingOutputRaf = null;
+    }
+    if (pendingOutputQueue.length === 0) return;
+    const batch = pendingOutputQueue;
+    pendingOutputQueue = [];
+    set((state) => ({
+      outputLogs: appendOutputPayloads(state.outputLogs, batch),
+    }));
+  };
+
+  const enqueueOutputLine = (payload: ScriptOutputLinePayload) => {
+    pendingOutputQueue.push(payload);
+    if (pendingOutputRaf !== null || pendingOutputTimer !== null) {
+      return;
+    }
+    if (typeof requestAnimationFrame === 'function' && typeof document !== 'undefined' && !document.hidden) {
+      pendingOutputRaf = requestAnimationFrame(() => {
+        pendingOutputRaf = null;
+        flushPendingOutputLines();
+      });
+    } else {
+      pendingOutputTimer = setTimeout(() => {
+        pendingOutputTimer = null;
+        flushPendingOutputLines();
+      }, 32);
+    }
+  };
+
   const ensureScriptOutputListener = async (): Promise<UnlistenFn> => {
     const currentUnlisten = get().unlistenScriptOutput;
     if (currentUnlisten) {
@@ -296,7 +388,7 @@ export const createScriptRunnerSlice: StateCreator<AppState, [], [], ScriptRunne
     scriptOutputSetupPromise = (async () => {
       try {
         const unlisten = await listen<ScriptOutputLinePayload>('script-output-line', (event) => {
-          get().addOutputLine(event.payload);
+          enqueueOutputLine(event.payload);
         });
 
         if (scriptOutputPendingCleanup && !get().isExecutingScript && !scriptOutputHasViewSubscriber) {
@@ -459,64 +551,16 @@ export const createScriptRunnerSlice: StateCreator<AppState, [], [], ScriptRunne
   setUploadedFileName: (name) => set({ uploadedFileName: name }),
 
   addOutputLine: (payload) => {
-    const rawLine = payload.line ?? '';
-    const rawHasCarriageReturn = rawLine.includes('\r');
-
-    // Extract the latest segment if \r is present in incoming payload
-    let cleanLine = rawLine;
-    if (rawHasCarriageReturn) {
-      const parts = rawLine.split('\r').filter((p) => p.length > 0);
-      cleanLine = parts.length > 0 ? parts[parts.length - 1] : '';
-    }
-
-    // Strip trailing \n or \r if any
-    cleanLine = cleanLine.replace(/[\r\n]+$/, '');
-
-    // Skip empty updates that have no text and were purely carriage returns
-    if (!cleanLine && rawHasCarriageReturn) {
-      return;
-    }
-
-    const timestamp = new Date().toLocaleTimeString();
-
-    set((state) => {
-      const logs = state.outputLogs;
-      const lastEntry = logs.length > 0 ? logs[logs.length - 1] : null;
-
-      if (
-        lastEntry &&
-        isProgressUpdate(
-          lastEntry.line,
-          cleanLine,
-          lastEntry.stream === payload.stream,
-          rawHasCarriageReturn
-        )
-      ) {
-        // In-place replacement of the progress line
-        const updatedLogs = [...logs];
-        updatedLogs[updatedLogs.length - 1] = {
-          ...lastEntry,
-          line: cleanLine,
-          timestamp,
-        };
-        return { outputLogs: updatedLogs };
-      }
-
-      // Standard line append
-      const newEntry: ScriptOutputLine = {
-        id: `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,
-        line: cleanLine,
-        stream: payload.stream,
-        timestamp,
-      };
-
-      return {
-        outputLogs: [...logs, newEntry].slice(-MAX_SCRIPT_LOG_LINES),
-      };
-    });
+    set((state) => ({
+      outputLogs: appendOutputPayloads(state.outputLogs, [payload]),
+    }));
   },
 
-  clearOutputLogs: () => set({ outputLogs: [] }),
+  clearOutputLogs: () => {
+    pendingOutputQueue = [];
+    flushPendingOutputLines();
+    set({ outputLogs: [] });
+  },
 
   setupScriptOutputListener: async () => {
     scriptOutputHasViewSubscriber = true;
@@ -576,6 +620,7 @@ export const createScriptRunnerSlice: StateCreator<AppState, [], [], ScriptRunne
     const parameters = optionsObj?.parameters;
 
     const recordExecutionHistory = (exitCode: number, status: ExecutionStatus) => {
+      flushPendingOutputLines();
       const durationMs = Date.now() - (get().executionStartTime || Date.now());
       const capturedLogs = get().outputLogs.slice(-MAX_HISTORY_LOG_LINES);
       get().addHistoryEntry({
@@ -784,6 +829,7 @@ export const createScriptRunnerSlice: StateCreator<AppState, [], [], ScriptRunne
   },
 
   downloadOutputLog: () => {
+    flushPendingOutputLines();
     const { outputLogs, scriptType, uploadedFileName } = get();
     exportLiveOutputLogs(outputLogs, scriptType, uploadedFileName);
   },

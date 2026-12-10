@@ -58,7 +58,12 @@ export function useMetricsPoller() {
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     if (!document.hidden) {
-      void runPoll();
+      // Defer initial telemetry/temperature IPC past first paint
+      timerRef.current = setTimeout(() => {
+        if (!disposed && !document.hidden) {
+          void runPoll();
+        }
+      }, 0);
     }
 
     return () => {

@@ -103,11 +103,16 @@ const NAV_CATEGORIES: NavCategory[] = [
   },
 ];
 
+const PRECOMPUTED_CATEGORIES = NAV_CATEGORIES.map((category) => ({
+  ...category,
+  items: NAV_ITEMS.filter((item) => category.itemIds.includes(item.id)),
+})).filter((category) => category.items.length > 0);
+
 export function Navigation() {
   const { t } = useTranslation();
   const activeTab = useAppStore((s) => s.activeTab);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
-  const systemInfo = useAppStore((s) => s.systemInfo);
+  const isElevated = useAppStore((s) => s.isElevated ?? s.systemInfo?.isElevated ?? false);
   const isExecuting = useAppStore((s) => s.isExecuting);
   const appVersion = useAppStore((s) => s.appVersion);
 
@@ -193,9 +198,8 @@ export function Navigation() {
             </div>
           )
         ) : (
-          NAV_CATEGORIES.map((category) => {
-            const categoryItems = NAV_ITEMS.filter((item) => category.itemIds.includes(item.id));
-            if (categoryItems.length === 0) return null;
+          PRECOMPUTED_CATEGORIES.map((category) => {
+            const categoryItems = category.items;
 
             return (
               <div key={category.id} className="space-y-1 pt-1 first:pt-0">
@@ -233,17 +237,17 @@ export function Navigation() {
       {/* Admin Elevation Status Card */}
       <div className="p-3 border-t border-border shrink-0 bg-surface">
         <div className="rounded-[6px] border border-border-subtle bg-surface-subtle p-2.5 flex items-center gap-2.5">
-          {systemInfo?.isElevated ? (
+          {isElevated ? (
             <ShieldCheck className="h-4 w-4 text-status-success shrink-0" />
           ) : (
             <ShieldAlert className="h-4 w-4 text-status-warning shrink-0" />
           )}
           <div className="min-w-0 flex-1">
             <div className="text-[11px] font-medium text-text-primary truncate">
-              {systemInfo?.isElevated ? t('nav.admin_status.elevated') : t('nav.admin_status.standard')}
+              {isElevated ? t('nav.admin_status.elevated') : t('nav.admin_status.standard')}
             </div>
             <div className="text-[10px] text-text-muted truncate">
-              {systemInfo?.isElevated ? t('nav.admin_status.full_control') : t('nav.admin_status.limited_control')}
+              {isElevated ? t('nav.admin_status.full_control') : t('nav.admin_status.limited_control')}
             </div>
           </div>
         </div>

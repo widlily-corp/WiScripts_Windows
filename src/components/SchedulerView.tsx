@@ -62,10 +62,22 @@ export function SchedulerView() {
 
   const { page, totalPages, pageSize, totalItems, pagedItems, setPage } = usePagination(filteredTasks, 50);
 
-  const totalCount = scheduledTasks.length;
-  const readyCount = scheduledTasks.filter((t) => t.state === 'Ready').length;
-  const disabledCount = scheduledTasks.filter((t) => !t.enabled || t.state === 'Disabled').length;
-  const runningCount = scheduledTasks.filter((t) => t.state === 'Running').length;
+  const { totalCount, readyCount, disabledCount, runningCount } = useMemo(() => {
+    let ready = 0;
+    let disabled = 0;
+    let running = 0;
+    for (const task of scheduledTasks) {
+      if (task.state === 'Ready') ready++;
+      if (!task.enabled || task.state === 'Disabled') disabled++;
+      if (task.state === 'Running') running++;
+    }
+    return {
+      totalCount: scheduledTasks.length,
+      readyCount: ready,
+      disabledCount: disabled,
+      runningCount: running,
+    };
+  }, [scheduledTasks]);
 
   const getStatusBadge = (task: ScheduledTaskItem) => {
     if (!task.enabled || task.state === 'Disabled') {

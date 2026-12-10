@@ -1,3 +1,4 @@
+import React from 'react';
 import { useTranslation } from 'react-i18next';
 
 interface SparklineAreaGraphProps {
@@ -9,7 +10,7 @@ interface SparklineAreaGraphProps {
   valueFormatter?: (val: number) => string;
 }
 
-export function SparklineAreaGraph({
+export const SparklineAreaGraph = React.memo(function SparklineAreaGraph({
   data,
   colorHex = '#3B82F6',
   gradientId,
@@ -129,4 +130,4 @@ export function SparklineAreaGraph({
       </div>
     </div>
   );
-}
+});

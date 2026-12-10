@@ -110,6 +110,20 @@ export const useAppStore = create<AppState>()(
 );
 
 if (typeof window !== 'undefined') {
-  void useAppStore.getState().hydrateExecutionHistory();
+  const win = window as Window & {
+    requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+  };
+  if (typeof win.requestIdleCallback === 'function') {
+    win.requestIdleCallback(
+      () => {
+        void useAppStore.getState().hydrateExecutionHistory();
+      },
+      { timeout: 1000 }
+    );
+  } else {
+    setTimeout(() => {
+      void useAppStore.getState().hydrateExecutionHistory();
+    }, 100);
+  }
 }
 

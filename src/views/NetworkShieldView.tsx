@@ -15,6 +15,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { NetworkConnection } from '../types/networkShield';
 import { useAccessibleModal } from '../components/common/useAccessibleModal';
 import { PaginationBar, usePagination } from '../components/common/VirtualList';
@@ -59,13 +60,10 @@ export function NetworkShieldView() {
     fetchFirewallRules();
   }, [fetchActiveConnections, fetchFirewallRules]);
 
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      fetchActiveConnections();
-    }, 2000);
-    return () => clearInterval(interval);
-  }, [autoRefresh, fetchActiveConnections]);
+  useVisibilityPolling(() => fetchActiveConnections(), {
+    enabled: autoRefresh,
+    intervalMs: 2000,
+  });
 
   const blockedProgramsSet = useMemo(() => {
     const set = new Set<string>();

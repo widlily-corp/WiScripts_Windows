@@ -152,13 +152,18 @@ export function syncTreeAfterDeletion(
           // Omit deleted child from newChildren
         }
       } else {
-        const childRes = updateSubtree(child);
-        if (childRes.freed > 0 || childRes.node === null || childRes.node !== child) {
-          modified = true;
-          totalFreedInSubtree += childRes.freed;
-          totalItemsInSubtree += childRes.items;
-          if (childRes.node !== null) {
-            newChildren.push(childRes.node);
+        const childPrefix = childNorm.endsWith('\\') ? childNorm : childNorm + '\\';
+        if (targetNorm.startsWith(childPrefix)) {
+          const childRes = updateSubtree(child);
+          if (childRes.freed > 0 || childRes.node === null || childRes.node !== child) {
+            modified = true;
+            totalFreedInSubtree += childRes.freed;
+            totalItemsInSubtree += childRes.items;
+            if (childRes.node !== null) {
+              newChildren.push(childRes.node);
+            }
+          } else {
+            newChildren.push(child);
           }
         } else {
           newChildren.push(child);
@@ -200,18 +205,13 @@ export function syncTreeAfterDeletion(
     children: [],
   };
 
-  const rootTotal = updatedRoot.sizeBytes;
-  const recomputeRootPercentage = (node: FsTreeNode): FsTreeNode => {
-    const pctOfRoot = rootTotal > 0 ? Number(((node.sizeBytes / rootTotal) * 100).toFixed(2)) : 0;
-    const nextChildren = node.children ? node.children.map(recomputeRootPercentage) : undefined;
-    return {
-      ...node,
-      percentageOfRoot: pctOfRoot,
-      children: nextChildren,
-    };
+  // Avoid O(N) full-tree clone to recompute percentageOfRoot on untouched subtrees;
+  // percentageOfParent is updated along the modified ancestor chain and UI computes root share from rootTotal.
+  return {
+    ...updatedRoot,
+    percentageOfParent: updatedRoot.sizeBytes > 0 ? 100 : 0,
+    percentageOfRoot: updatedRoot.sizeBytes > 0 ? 100 : 0,
   };
-
-  return recomputeRootPercentage(updatedRoot);
 }
 
 export function filterFsTree(

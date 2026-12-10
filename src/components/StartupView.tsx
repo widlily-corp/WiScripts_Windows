@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store/useAppStore';
 import { AdminElevationBanner } from './AdminElevationBanner';
@@ -34,22 +34,35 @@ export function StartupView() {
     fetchStartupItems();
   }, [fetchStartupItems]);
 
-  const filteredItems = startupItems.filter((item) => {
-    const matchesSearch =
-      item.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.command.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (item.publisher && item.publisher.toLowerCase().includes(searchQuery.toLowerCase()));
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    const loc = locationFilter.toLowerCase();
+    return startupItems.filter((item) => {
+      const matchesSearch =
+        !q ||
+        item.name.toLowerCase().includes(q) ||
+        item.command.toLowerCase().includes(q) ||
+        (item.publisher && item.publisher.toLowerCase().includes(q));
 
-    const matchesLocation =
-      locationFilter === 'all' ||
-      item.location.toLowerCase().includes(locationFilter.toLowerCase());
+      const matchesLocation =
+        locationFilter === 'all' ||
+        item.location.toLowerCase().includes(loc);
 
-    return matchesSearch && matchesLocation;
-  });
+      return matchesSearch && matchesLocation;
+    });
+  }, [startupItems, searchQuery, locationFilter]);
 
-  const totalCount = startupItems.length;
-  const enabledCount = startupItems.filter((i) => i.enabled).length;
-  const disabledCount = totalCount - enabledCount;
+  const { totalCount, enabledCount, disabledCount } = useMemo(() => {
+    let enabled = 0;
+    for (const item of startupItems) {
+      if (item.enabled) enabled++;
+    }
+    return {
+      totalCount: startupItems.length,
+      enabledCount: enabled,
+      disabledCount: startupItems.length - enabled,
+    };
+  }, [startupItems]);
 
   const handleRemoveClick = (item: StartupItem) => {
     openSafetyModal({

@@ -2,15 +2,24 @@ import { useEffect, Suspense, lazy } from 'react';
 import { useAppStore } from './store/useAppStore';
 import { Navigation } from './components/Navigation';
 import { Header } from './components/Header';
-import { CommandPalette } from './components/CommandPalette';
 import { ViewSkeleton } from './components/ViewSkeleton';
-import { SafetyConfirmationModal } from './components/SafetyConfirmationModal';
-import { ExecutionProgressModal } from './components/ExecutionProgressModal';
-import { ReleaseNotesModal } from './components/ReleaseNotesModal';
 import { UpdateBanner } from './components/UpdateBanner';
 import { ToastContainer } from './components/ToastContainer';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { getErrorMessage } from './utils';
+
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const SafetyConfirmationModal = lazy(() =>
+  import('./components/SafetyConfirmationModal').then((m) => ({ default: m.SafetyConfirmationModal }))
+);
+const ExecutionProgressModal = lazy(() =>
+  import('./components/ExecutionProgressModal').then((m) => ({ default: m.ExecutionProgressModal }))
+);
+const ReleaseNotesModal = lazy(() =>
+  import('./components/ReleaseNotesModal').then((m) => ({ default: m.ReleaseNotesModal }))
+);
 
 // Route-level code-splitting: Lazy-load heavy views to minimize initial bundle footprint
 const Dashboard = lazy(() =>
@@ -93,6 +102,12 @@ export function App() {
   const fetchAppVersion = useAppStore((s) => s.fetchAppVersion);
   const autoCheckUpdates = useAppStore((s) => s.autoCheckUpdates);
   const checkForUpdates = useAppStore((s) => s.checkForUpdates);
+  const isCommandPaletteOpen = useAppStore((s) => s.isCommandPaletteOpen);
+  const isSafetyModalOpen = useAppStore((s) => Boolean(s.pendingSafetyModal?.isOpen));
+  const isExecuting = useAppStore((s) => s.isExecuting);
+  const isReleaseNotesOpen = useAppStore(
+    (s) => s.updateStatus === 'available' && s.updateInfo !== null && !s.bannerDismissed
+  );
 
   useEffect(() => {
     let isMounted = true;
@@ -223,10 +238,26 @@ export function App() {
         </main>
       </div>
 
-      <CommandPalette />
-      <SafetyConfirmationModal />
-      <ExecutionProgressModal />
-      <ReleaseNotesModal />
+      {isCommandPaletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette />
+        </Suspense>
+      )}
+      {isSafetyModalOpen && (
+        <Suspense fallback={null}>
+          <SafetyConfirmationModal />
+        </Suspense>
+      )}
+      {isExecuting && (
+        <Suspense fallback={null}>
+          <ExecutionProgressModal />
+        </Suspense>
+      )}
+      {isReleaseNotesOpen && (
+        <Suspense fallback={null}>
+          <ReleaseNotesModal />
+        </Suspense>
+      )}
       <ToastContainer />
     </div>
   );

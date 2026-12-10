@@ -15,6 +15,16 @@ import {
 import { getErrorMessage, formatBytes, syncTreeAfterDeletion, isSystemProtectedPath } from '../../utils';
 
 let scanListenerGeneration = 0;
+let pendingScanProgress: DiskScanProgressPayload | null = null;
+let scanProgressRafId: number | null = null;
+
+function cancelPendingProgressFrame() {
+  if (scanProgressRafId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(scanProgressRafId);
+  }
+  scanProgressRafId = null;
+  pendingScanProgress = null;
+}
 
 export interface DiskAnalyzerSlice {
   // Drives & Target
@@ -151,7 +161,20 @@ export const createDiskAnalyzerSlice: StateCreator<AppState, [], [], DiskAnalyze
         if (payload.scanId && currentScanId && payload.scanId !== currentScanId) {
           return;
         }
-        set({ scanProgress: event.payload });
+        pendingScanProgress = event.payload;
+        if (typeof requestAnimationFrame === 'function') {
+          if (scanProgressRafId === null) {
+            scanProgressRafId = requestAnimationFrame(() => {
+              scanProgressRafId = null;
+              if (pendingScanProgress && get().isScanning) {
+                set({ scanProgress: pendingScanProgress });
+              }
+              pendingScanProgress = null;
+            });
+          }
+        } else {
+          set({ scanProgress: event.payload });
+        }
       });
 
       if (gen !== scanListenerGeneration || !get().isScanning) {
@@ -170,6 +193,7 @@ export const createDiskAnalyzerSlice: StateCreator<AppState, [], [], DiskAnalyze
 
   cleanupScanProgressListener: () => {
     scanListenerGeneration++;
+    cancelPendingProgressFrame();
     const unlisten = get().unlistenScanProgress;
     if (unlisten) {
       unlisten();

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store/useAppStore';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { AdminElevationBanner } from './AdminElevationBanner';
 import { AppAudioSession } from '../types';
 import {
@@ -45,13 +46,10 @@ export function AudioView() {
     fetchAppAudioSessions().finally(() => setSessionsLoaded(true));
   }, [fetchAudioDevices, fetchAppAudioSessions]);
 
-  useEffect(() => {
-    if (!autoPoll) return;
-    const interval = setInterval(() => {
-      fetchAppAudioSessions();
-    }, 3000);
-    return () => clearInterval(interval);
-  }, [autoPoll, fetchAppAudioSessions]);
+  useVisibilityPolling(() => fetchAppAudioSessions({ silent: true }), {
+    enabled: autoPoll,
+    intervalMs: 3000,
+  });
 
   const handleRefresh = async () => {
     await Promise.all([
@@ -69,15 +67,18 @@ export function AudioView() {
   const activeRenderDevice = renderDevices.find((d) => d.id === defaultRenderId || d.isDefault) || renderDevices[0];
   const activeCaptureDevice = captureDevices.find((d) => d.id === defaultCaptureId || d.isDefault) || captureDevices[0];
 
-  const filteredSessions = appAudioSessions.filter((session) => {
+  const filteredSessions = useMemo(() => {
     const query = searchQuery.toLowerCase();
-    return (
-      session.name.toLowerCase().includes(query) ||
-      (session.processName && session.processName.toLowerCase().includes(query)) ||
-      (session.displayName && session.displayName.toLowerCase().includes(query)) ||
-      session.pid.toString().includes(query)
-    );
-  });
+    if (!query) return appAudioSessions;
+    return appAudioSessions.filter((session) => {
+      return (
+        session.name.toLowerCase().includes(query) ||
+        (session.processName && session.processName.toLowerCase().includes(query)) ||
+        (session.displayName && session.displayName.toLowerCase().includes(query)) ||
+        session.pid.toString().includes(query)
+      );
+    });
+  }, [appAudioSessions, searchQuery]);
 
   const resolveAppIcon = (session: AppAudioSession) => {
     const iconKey = (session.icon || session.name).toLowerCase();

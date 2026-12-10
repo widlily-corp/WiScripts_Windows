@@ -7,6 +7,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { StorageDeviceHealth } from '../types/hardwareHealth';
 import { buildCrystalDiskInfoReport } from './HardwareHealth/healthUtils';
 import { StorageHealthTab } from './HardwareHealth/StorageHealthTab';
@@ -47,14 +48,10 @@ export function HardwareHealthView() {
     fetchPowerSchemes();
   }, [fetchStorageHealth, fetchBatteryAnalytics, fetchPowerSchemes]);
 
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      fetchStorageHealth();
-      fetchBatteryAnalytics();
-    }, 4000);
-    return () => clearInterval(interval);
-  }, [autoRefresh, fetchStorageHealth, fetchBatteryAnalytics]);
+  useVisibilityPolling(
+    () => (activeTab === 'storage' ? fetchStorageHealth() : fetchBatteryAnalytics()),
+    { enabled: autoRefresh, intervalMs: 15000 }
+  );
 
   const activeDrive: StorageDeviceHealth | null = useMemo(() => {
     if (storageDevices.length === 0) return null;

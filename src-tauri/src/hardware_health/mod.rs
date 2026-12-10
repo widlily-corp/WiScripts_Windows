@@ -1088,7 +1088,7 @@ pub async fn get_battery_health_analytics() -> Result<BatteryHealthAnalytics, Ap
         .map_err(|e| AppError::Execution(format!("Join error in get_battery_health_analytics: {}", e)))?
 }
 
-fn get_battery_health_analytics_blocking() -> Result<BatteryHealthAnalytics, AppError> {
+pub fn get_battery_health_analytics_blocking() -> Result<BatteryHealthAnalytics, AppError> {
     #[cfg(windows)]
     {
         let mut sys_power = SYSTEM_POWER_STATUS::default();
@@ -1461,7 +1461,7 @@ pub async fn get_power_schemes() -> Result<Vec<PowerSchemeInfo>, AppError> {
         .map_err(|e| AppError::Execution(format!("Join error in get_power_schemes: {}", e)))?
 }
 
-fn get_power_schemes_blocking() -> Result<Vec<PowerSchemeInfo>, AppError> {
+pub fn get_power_schemes_blocking() -> Result<Vec<PowerSchemeInfo>, AppError> {
     #[cfg(windows)]
     {
         if let Ok(native_schemes) = query_power_schemes_native() {
@@ -1534,7 +1534,7 @@ pub async fn set_active_power_scheme(scheme_guid: String) -> Result<bool, AppErr
         .map_err(|e| AppError::Execution(format!("Join error in set_active_power_scheme: {}", e)))?
 }
 
-fn set_active_power_scheme_blocking(scheme_guid: String) -> Result<bool, AppError> {
+pub fn set_active_power_scheme_blocking(scheme_guid: String) -> Result<bool, AppError> {
     let trimmed_guid = scheme_guid.trim();
     if trimmed_guid.is_empty() {
         return Err(AppError::InvalidConfig("Scheme GUID cannot be empty".to_string()));
@@ -1577,7 +1577,7 @@ pub async fn enable_ultimate_performance_scheme() -> Result<PowerSchemeInfo, App
         })?
 }
 
-fn enable_ultimate_performance_scheme_blocking() -> Result<PowerSchemeInfo, AppError> {
+pub fn enable_ultimate_performance_scheme_blocking() -> Result<PowerSchemeInfo, AppError> {
     const ULTIMATE_GUID: &str = "e9a42b02-d5df-448d-aa00-03f14749eb61";
 
     #[cfg(windows)]

@@ -308,7 +308,7 @@ pub async fn get_latency_metrics() -> Result<LatencyMetrics, AppError> {
         .map_err(|e| AppError::Execution(format!("Join error in get_latency_metrics: {}", e)))?
 }
 
-fn get_latency_metrics_blocking() -> Result<LatencyMetrics, AppError> {
+pub fn get_latency_metrics_blocking() -> Result<LatencyMetrics, AppError> {
     #[cfg(windows)]
     {
         let current_latency = measure_scheduler_wakeup_jitter_us();
@@ -421,7 +421,7 @@ pub async fn toggle_game_boost(
         .map_err(|e| AppError::Execution(format!("Join error in toggle_game_boost: {}", e)))?
 }
 
-fn toggle_game_boost_blocking(
+pub fn toggle_game_boost_blocking(
     target_pid: Option<u32>,
     enable: bool,
 ) -> Result<GameBoostStatus, AppError> {

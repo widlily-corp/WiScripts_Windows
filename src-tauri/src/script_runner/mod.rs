@@ -380,6 +380,61 @@ fn escape_ps_single_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
+/// Stages script content to UTF-8 bytes, enforcing AGENTS.md §1 single UTF-8 BOM invariant for `.ps1`.
+fn stage_script_bytes(script_content: &str, norm_type: &str) -> Vec<u8> {
+    let clean_content = script_content.trim_start_matches('\u{feff}');
+    if norm_type == "ps1" {
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(clean_content.as_bytes());
+        bytes
+    } else {
+        clean_content.as_bytes().to_vec()
+    }
+}
+
+#[cfg(windows)]
+struct ProcessHandleGuard(Option<windows::Win32::Foundation::HANDLE>);
+
+#[cfg(windows)]
+impl Drop for ProcessHandleGuard {
+    fn drop(&mut self) {
+        if let Some(h) = self.0.take() {
+            if !h.is_invalid() {
+                unsafe {
+                    let _ = windows::Win32::Foundation::CloseHandle(h);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+struct ComApartmentGuard {
+    should_uninit: bool,
+}
+
+#[cfg(windows)]
+impl Drop for ComApartmentGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn init_com_sta_for_shell() -> ComApartmentGuard {
+    use windows::Win32::System::Com::{
+        CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+    };
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    ComApartmentGuard {
+        should_uninit: hr.is_ok(),
+    }
+}
+
 /// Generates the elevated PowerShell bridge runner script.
 fn generate_uac_runner_script(
     payload_path: &std::path::Path,
@@ -687,15 +742,8 @@ async fn execute_script_elevated_bridge(
 
         let exec_id = execution_id.unwrap_or_else(|| format!("exec_{}", base_name));
 
-        // 1. Write payload script file (prepend UTF-8 BOM for .ps1, stripping any existing BOM to prevent double-BOM parser errors)
-        let clean_content = script_content.trim_start_matches('\u{feff}');
-        let prepared_bytes = if norm_type == "ps1" {
-            let mut bytes = vec![0xEF, 0xBB, 0xBF];
-            bytes.extend_from_slice(clean_content.as_bytes());
-            bytes
-        } else {
-            clean_content.as_bytes().to_vec()
-        };
+        // 1. Write payload script file (AGENTS.md §1: exact single UTF-8 BOM for .ps1)
+        let prepared_bytes = stage_script_bytes(&script_content, &norm_type);
 
         std::fs::write(&payload_path, &prepared_bytes).map_err(|e| {
             AppError::Io(format!("Failed to write payload script: {}", e))
@@ -708,9 +756,7 @@ async fn execute_script_elevated_bridge(
             &meta_path,
             &cancel_path,
         );
-        let clean_runner = runner_content.trim_start_matches('\u{feff}');
-        let mut runner_bytes = vec![0xEF, 0xBB, 0xBF];
-        runner_bytes.extend_from_slice(clean_runner.as_bytes());
+        let runner_bytes = stage_script_bytes(&runner_content, "ps1");
         std::fs::write(&runner_path, &runner_bytes).map_err(|e| {
             AppError::Io(format!("Failed to write UAC bridge runner script: {}", e))
         })?;
@@ -727,73 +773,94 @@ async fn execute_script_elevated_bridge(
             cancel_path.clone(),
         ]);
 
-        // 4. Invoke Start-Process powershell.exe -Verb RunAs
+        // 4. Launch elevated powershell.exe directly via native Win32 ShellExecuteExW (no outer PowerShell CLR cold start)
         let runner_path_str = runner_path
             .to_str()
             .ok_or_else(|| AppError::Execution("Invalid runner path UTF-8".to_string()))?;
-        let escaped_runner_path = escape_ps_single_quote(runner_path_str);
 
-        let mut launcher = std::process::Command::new("powershell.exe");
-        launcher.args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &format!(
-                "Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','\"{}\"')",
-                escaped_runner_path
-            ),
-        ]);
+        #[cfg(windows)]
+        let (_process_guard, elevated_handle, initial_pid) = {
+            use std::ffi::OsStr;
+            use std::os::windows::ffi::OsStrExt;
+            use windows::core::PCWSTR;
+            use windows::Win32::Foundation::GetLastError;
+            use windows::Win32::System::Threading::GetProcessId;
+            use windows::Win32::UI::Shell::{
+                ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+            };
+            use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            launcher.creation_flags(0x08000000); // CREATE_NO_WINDOW
-        }
+            let _com_guard = init_com_sta_for_shell();
 
-        log::info!("[ScriptRunner] Prompting UAC elevation for execution '{}'...", exec_id);
-        let launch_res = launcher.output().map_err(|e| {
-            AppError::Execution(format!("Failed to invoke UAC launcher: {}", e))
-        })?;
+            let verb_u16: Vec<u16> = OsStr::new("runas")
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let file_u16: Vec<u16> = OsStr::new("powershell.exe")
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let params = format!(
+                "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
+                runner_path_str
+            );
+            let params_u16: Vec<u16> = OsStr::new(&params)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
 
-        if !launch_res.status.success() {
-            let stderr_str = decode_bytes(&launch_res.stderr);
-            let stdout_str = decode_bytes(&launch_res.stdout);
-            let err_combined = format!("{} {}", stdout_str, stderr_str);
-            let err_lower = err_combined.to_lowercase();
-            let is_uac_decline = launch_res.status.code() == Some(1223)
-                || err_lower.contains("1223")
-                || err_lower.contains("canceled by the user")
-                || err_lower.contains("cancelled by the user")
-                || err_lower.contains("declined by user")
-                || err_lower.contains("операция отменена пользователем")
-                || err_lower.contains("отменена пользователем")
-                || err_lower.contains("отменено пользователем")
-                || err_lower.contains("error_cancelled")
-                || err_lower.contains("0x800704c7");
+            let mut sei = SHELLEXECUTEINFOW {
+                cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+                lpVerb: PCWSTR(verb_u16.as_ptr()),
+                lpFile: PCWSTR(file_u16.as_ptr()),
+                lpParameters: PCWSTR(params_u16.as_ptr()),
+                nShow: SW_HIDE.0,
+                ..Default::default()
+            };
 
-            if is_uac_decline {
-                log::warn!("[ScriptRunner] UAC elevation was declined by user for execution '{}'", exec_id);
-                let payload = ScriptOutputLinePayload {
-                    line: "[UAC] Administrator elevation was declined by user. Script execution cancelled.".to_string(),
-                    stream: "stderr".to_string(),
-                };
-                let _ = app.emit("script-output-line", &payload);
-                return Err(AppError::Execution(
-                    "[UAC] Administrator elevation was declined by user. Script execution cancelled.".to_string(),
-                ));
-            } else {
+            log::info!("[ScriptRunner] Prompting UAC elevation via ShellExecuteExW for execution '{}'...", exec_id);
+            if let Err(e) = unsafe { ShellExecuteExW(&mut sei) } {
+                let win_err = unsafe { GetLastError().0 };
+                if win_err == 1223 {
+                    log::warn!("[ScriptRunner] UAC elevation was declined by user for execution '{}'", exec_id);
+                    let payload = ScriptOutputLinePayload {
+                        line: "[UAC] Administrator elevation was declined by user. Script execution cancelled.".to_string(),
+                        stream: "stderr".to_string(),
+                    };
+                    let _ = app.emit("script-output-line", &payload);
+                    return Err(AppError::Execution(
+                        "[UAC] Administrator elevation was declined by user. Script execution cancelled.".to_string(),
+                    ));
+                }
                 return Err(AppError::Execution(format!(
-                    "Failed to launch elevated script runner: {}",
-                    err_combined.trim()
+                    "Failed to launch elevated script runner via ShellExecuteExW (OS error {}): {:?}",
+                    win_err, e
                 )));
             }
-        }
+
+            let h_opt = if sei.hProcess.is_invalid() {
+                None
+            } else {
+                Some(sei.hProcess)
+            };
+            let pid = h_opt
+                .map(|h| unsafe { GetProcessId(h) })
+                .unwrap_or(0);
+            (ProcessHandleGuard(h_opt), h_opt, pid)
+        };
+
+        #[cfg(not(windows))]
+        let initial_pid: u32 = {
+            return Err(AppError::System(format!(
+                "Elevated UAC script execution is only supported on Windows (runner: {})",
+                runner_path_str
+            )));
+        };
 
         // 5. Register in registry with cancel sentinel
         let (_cancel_flag, _run_guard) = ScriptExecutionRegistry::global()
-            .register_with_sentinel(&exec_id, 0, &norm_type, Some(cancel_path.clone()));
+            .register_with_sentinel(&exec_id, initial_pid, &norm_type, Some(cancel_path.clone()));
 
         let start_time = Instant::now();
         let startup_deadline = Duration::from_secs(15).min(timeout_duration);
@@ -802,7 +869,7 @@ async fn execute_script_elevated_bridge(
         let mut read_offset: u64 = 0;
         let mut accumulated_stdout = String::new();
         let mut accumulated_stderr = String::new();
-        let mut registered_elevated_pid = false;
+        let mut registered_elevated_pid = initial_pid != 0;
         let mut meta_seen = false;
         let mut startup_failed = false;
         let mut final_exit_code: Option<i32> = None;
@@ -854,6 +921,45 @@ async fn execute_script_elevated_bridge(
                 break;
             }
 
+            #[cfg(windows)]
+            {
+                if let Some(h) = elevated_handle {
+                    use windows::Win32::Foundation::WAIT_OBJECT_0;
+                    use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+
+                    let wait_res = unsafe { WaitForSingleObject(h, 40) };
+                    if wait_res == WAIT_OBJECT_0 {
+                        // Elevated process exited; flush log and check .meta or GetExitCodeProcess
+                        tail_log_file(
+                            &log_path,
+                            &mut read_offset,
+                            &app,
+                            &mut accumulated_stdout,
+                            &mut accumulated_stderr,
+                            true,
+                        );
+                        if let Ok(meta_content) = std::fs::read_to_string(&meta_path) {
+                            let clean_meta = meta_content.trim_start_matches('\u{feff}');
+                            if let Ok(meta) = serde_json::from_str::<ScriptMetaInfo>(clean_meta) {
+                                if meta.status == "completed" {
+                                    final_exit_code = Some(meta.exit_code.unwrap_or(0));
+                                    break;
+                                }
+                            }
+                        }
+                        let mut raw_code: u32 = 1;
+                        let code = if unsafe { GetExitCodeProcess(h, &mut raw_code) }.is_ok() {
+                            raw_code as i32
+                        } else {
+                            1
+                        };
+                        final_exit_code = Some(code);
+                        break;
+                    }
+                    continue;
+                }
+            }
+
             std::thread::sleep(poll_interval);
         }
 
@@ -874,6 +980,12 @@ async fn execute_script_elevated_bridge(
                 startup_deadline.as_secs()
             );
             wait_for_elevated_cancel_ack(&cancel_path, &meta_path, Duration::from_millis(500));
+            #[cfg(windows)]
+            if let Some(h) = elevated_handle {
+                unsafe {
+                    let _ = windows::Win32::System::Threading::WaitForSingleObject(h, 500);
+                }
+            }
             let payload = ScriptOutputLinePayload {
                 line: "[ERROR] Elevated script runner failed to initialize within 15 seconds."
                     .to_string(),
@@ -890,6 +1002,12 @@ async fn execute_script_elevated_bridge(
         if user_cancelled {
             log::warn!("[ScriptRunner] Elevated execution '{}' cancelled by user", exec_id);
             wait_for_elevated_cancel_ack(&cancel_path, &meta_path, Duration::from_millis(1500));
+            #[cfg(windows)]
+            if let Some(h) = elevated_handle {
+                unsafe {
+                    let _ = windows::Win32::System::Threading::WaitForSingleObject(h, 500);
+                }
+            }
 
             let payload = ScriptOutputLinePayload {
                 line: "[CANCELLED] Elevated script execution was cancelled by user. Process terminated.".to_string(),
@@ -906,6 +1024,12 @@ async fn execute_script_elevated_bridge(
         if timed_out {
             log::error!("[ScriptRunner] Elevated execution '{}' timed out", exec_id);
             wait_for_elevated_cancel_ack(&cancel_path, &meta_path, Duration::from_millis(1500));
+            #[cfg(windows)]
+            if let Some(h) = elevated_handle {
+                unsafe {
+                    let _ = windows::Win32::System::Threading::WaitForSingleObject(h, 500);
+                }
+            }
 
             let payload = ScriptOutputLinePayload {
                 line: format!(
@@ -1009,15 +1133,7 @@ pub async fn execute_custom_script(
 
         let exec_id = execution_id.unwrap_or_else(|| format!("exec_{}_{}_{}", timestamp, pid, counter));
 
-        let clean_content = script_content.trim_start_matches('\u{feff}');
-        let prepared_bytes = if norm_type == "ps1" {
-            // Prepend UTF-8 BOM so PowerShell 5.1/7 parses encoding correctly without breaking param() AST position
-            let mut bytes = vec![0xEF, 0xBB, 0xBF];
-            bytes.extend_from_slice(clean_content.as_bytes());
-            bytes
-        } else {
-            clean_content.as_bytes().to_vec()
-        };
+        let prepared_bytes = stage_script_bytes(&script_content, &norm_type);
 
         std::fs::write(&temp_path, &prepared_bytes).map_err(|e| {
             AppError::Io(format!("Failed to write script content to temp file: {}", e))
@@ -1148,37 +1264,70 @@ pub async fn execute_custom_script(
             accumulated
         });
 
-        let start_time = Instant::now();
-        let poll_interval = Duration::from_millis(50);
-
         let mut exit_status = None;
         let mut timed_out = false;
-        let mut user_cancelled = false;
+        let mut user_cancelled = _run_guard.is_cancelled();
 
-        loop {
-            // 1. Check user cancellation
-            if _run_guard.is_cancelled() {
-                user_cancelled = true;
-                break;
+        if !user_cancelled {
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawHandle;
+                use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+                use windows::Win32::System::Threading::WaitForSingleObject;
+
+                let timeout_ms = timeout_duration
+                    .as_millis()
+                    .min((u32::MAX - 1) as u128) as u32;
+                let wait_res =
+                    unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), timeout_ms) };
+
+                if _run_guard.is_cancelled() {
+                    user_cancelled = true;
+                } else if wait_res == WAIT_OBJECT_0 {
+                    match child.wait() {
+                        Ok(status) => exit_status = Some(status),
+                        Err(e) => {
+                            log::error!("[ScriptRunner] Error in child.wait(): {}", e);
+                        }
+                    }
+                } else if wait_res == WAIT_TIMEOUT {
+                    timed_out = true;
+                } else {
+                    log::error!(
+                        "[ScriptRunner] WaitForSingleObject returned unexpected status: {:?}",
+                        wait_res
+                    );
+                }
             }
 
-            // 2. Check process completion
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    exit_status = Some(status);
-                    break;
-                }
-                Ok(None) => {
-                    // Check timeout limit
-                    if start_time.elapsed() >= timeout_duration {
-                        timed_out = true;
+            #[cfg(not(windows))]
+            {
+                let start_time = Instant::now();
+                let poll_interval = Duration::from_millis(50);
+
+                loop {
+                    if _run_guard.is_cancelled() {
+                        user_cancelled = true;
                         break;
                     }
-                    std::thread::sleep(poll_interval);
-                }
-                Err(e) => {
-                    log::error!("[ScriptRunner] Error in child.try_wait(): {}", e);
-                    break;
+
+                    match child.try_wait() {
+                        Ok(Some(status)) => {
+                            exit_status = Some(status);
+                            break;
+                        }
+                        Ok(None) => {
+                            if start_time.elapsed() >= timeout_duration {
+                                timed_out = true;
+                                break;
+                            }
+                            std::thread::sleep(poll_interval);
+                        }
+                        Err(e) => {
+                            log::error!("[ScriptRunner] Error in child.try_wait(): {}", e);
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -1699,13 +1848,23 @@ mod tests {
         // Temporary .ps1 script files written for execution must contain EXACTLY ONE UTF-8 BOM at byte offset 0.
         // Strips any in-memory BOM before prepending file BOM, preventing double-BOM parser crashes.
         let raw_script_with_bom = "\u{feff}param([string]$Arg1)\nWrite-Host $Arg1";
-        let clean = raw_script_with_bom.trim_start_matches('\u{feff}');
-        let mut bytes = vec![0xEF, 0xBB, 0xBF];
-        bytes.extend_from_slice(clean.as_bytes());
-
+        let bytes = stage_script_bytes(raw_script_with_bom, "ps1");
         assert_eq!(&bytes[0..3], &[0xEF, 0xBB, 0xBF]);
-        // Ensure no second BOM was written
         assert_ne!(&bytes[3..6], &[0xEF, 0xBB, 0xBF]);
         assert_eq!(&bytes[3..8], b"param");
+
+        let double_bom = "\u{feff}\u{feff}param([string]$Arg1)";
+        let double_bytes = stage_script_bytes(double_bom, "ps1");
+        assert_eq!(&double_bytes[0..3], &[0xEF, 0xBB, 0xBF]);
+        assert_eq!(&double_bytes[3..8], b"param");
+
+        let no_bom = "Write-Host 'hi'";
+        let no_bom_bytes = stage_script_bytes(no_bom, "ps1");
+        assert_eq!(&no_bom_bytes[0..3], &[0xEF, 0xBB, 0xBF]);
+        assert_eq!(&no_bom_bytes[3..], b"Write-Host 'hi'");
+
+        let bat_with_bom = "\u{feff}@echo off";
+        let bat_bytes = stage_script_bytes(bat_with_bom, "bat");
+        assert_eq!(bat_bytes, b"@echo off");
     }
 }

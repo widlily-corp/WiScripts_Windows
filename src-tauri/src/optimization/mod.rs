@@ -1,6 +1,143 @@
 use crate::error::AppError;
-use crate::runner::{CommandRunner, ExecutedAction, ExecutionSummary};
+use crate::runner::{CommandOutput, CommandRunner, ExecutedAction, ExecutionSummary};
 use serde::{Deserialize, Serialize};
+
+#[cfg(windows)]
+mod task_com {
+    use windows::core::{BSTR, HRESULT, VARIANT};
+    use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, VARIANT_BOOL};
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
+
+    struct ComGuard {
+        should_uninit: bool,
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.should_uninit {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    fn init_com_mta() -> Result<ComGuard, String> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            Ok(ComGuard {
+                should_uninit: true,
+            })
+        } else if hr == RPC_E_CHANGED_MODE {
+            Ok(ComGuard {
+                should_uninit: false,
+            })
+        } else {
+            Err(format!("CoInitializeEx failed: {:?}", hr))
+        }
+    }
+
+    fn connect_task_service() -> Result<(ComGuard, ITaskService), String> {
+        let guard = init_com_mta()?;
+        let service: ITaskService =
+            unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
+                .map_err(|e| format!("CoCreateInstance(TaskScheduler) failed: {:?}", e))?;
+        let empty = VARIANT::default();
+        unsafe { service.Connect(&empty, &empty, &empty, &empty) }
+            .map_err(|e| format!("ITaskService::Connect failed: {:?}", e))?;
+        Ok((guard, service))
+    }
+
+    fn is_not_found_hresult(code: HRESULT) -> bool {
+        code == HRESULT::from_win32(2) || code == HRESULT::from_win32(3)
+    }
+
+    pub fn is_task_disabled(folder_path: &str, task_name: &str) -> Result<bool, String> {
+        let (_guard, service) = connect_task_service()?;
+        let folder = unsafe { service.GetFolder(&BSTR::from(folder_path)) }
+            .map_err(|e| format!("ITaskService::GetFolder('{}') failed: {:?}", folder_path, e))?;
+        let task = match unsafe { folder.GetTask(&BSTR::from(task_name)) } {
+            Ok(t) => t,
+            Err(e) if is_not_found_hresult(e.code()) => return Ok(false),
+            Err(e) => {
+                return Err(format!(
+                    "ITaskFolder::GetTask('{}') failed: {:?}",
+                    task_name, e
+                ))
+            }
+        };
+        let enabled = unsafe { task.Enabled() }
+            .map_err(|e| format!("IRegisteredTask::Enabled('{}') failed: {:?}", task_name, e))?;
+        Ok(!enabled.as_bool())
+    }
+
+    pub fn disable_tasks(folder_path: &str, task_names: &[&str]) -> Result<String, String> {
+        let (_guard, service) = connect_task_service()?;
+        let folder = unsafe { service.GetFolder(&BSTR::from(folder_path)) }.map_err(|e| {
+            format!(
+                "ITaskService::GetFolder('{}') failed: {:?}",
+                folder_path, e
+            )
+        })?;
+
+        let mut disabled_count = 0usize;
+        for &task_name in task_names {
+            let task = match unsafe { folder.GetTask(&BSTR::from(task_name)) } {
+                Ok(t) => t,
+                Err(e) if is_not_found_hresult(e.code()) => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "ITaskFolder::GetTask('{}') failed: {:?}",
+                        task_name, e
+                    ))
+                }
+            };
+
+            unsafe { task.SetEnabled(VARIANT_BOOL::from(false)) }.map_err(|e| {
+                format!(
+                    "IRegisteredTask::SetEnabled(false) failed for '{}': {:?}",
+                    task_name, e
+                )
+            })?;
+
+            let enabled_after = unsafe { task.Enabled() }.map_err(|e| {
+                format!(
+                    "Read-back verification failed for task '{}': {:?}",
+                    task_name, e
+                )
+            })?;
+            if enabled_after.as_bool() {
+                return Err(format!(
+                    "Read-back verification failed: task '{}' remained enabled",
+                    task_name
+                ));
+            }
+            disabled_count += 1;
+        }
+
+        Ok(format!(
+            "Native COM ITaskService: Disabled {} scheduled task(s) in '{}' with read-back verification",
+            disabled_count, folder_path
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn check_ceip_task_disabled_fallback(sys_root: &str) -> bool {
+    let task_xml = std::path::Path::new(sys_root)
+        .join("System32\\Tasks\\Microsoft\\Windows\\Customer Experience Improvement Program\\Consolidator");
+    if let Ok(content) = std::fs::read_to_string(&task_xml) {
+        let lower = content.to_ascii_lowercase();
+        if lower.contains("<enabled>false</enabled>") {
+            return true;
+        }
+    }
+    false
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -420,7 +557,7 @@ pub fn check_status(
     let onedrive_absent = !onedrive_setup1.exists() && !onedrive_setup2.exists();
     status.insert("bloatware_onedrive".to_string(), onedrive_absent);
 
-    // CEIP Scheduled tasks check (policy OR actual scheduled task disabled state)
+    // CEIP Scheduled tasks check (policy OR native COM ITaskService task state, zero subprocesses)
     let ceip_policy_disabled = crate::winapi::registry::get_dword(
         "HKLM:\\SOFTWARE\\Policies\\Microsoft\\SQMClient\\Windows",
         "CEIPEnable",
@@ -430,29 +567,21 @@ pub fn check_status(
     let ceip_disabled = if ceip_policy_disabled {
         true
     } else {
-        #[cfg(target_os = "windows")]
+        #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            let out = std::process::Command::new("schtasks")
-                .creation_flags(0x08000000)
-                .args([
-                    "/Query",
-                    "/TN",
-                    r"\Microsoft\Windows\Customer Experience Improvement Program\Consolidator",
-                    "/FO",
-                    "CSV",
-                    "/NH",
-                ])
-                .output();
-            match out {
-                Ok(o) if o.status.success() => {
-                    let text = crate::runner::decode_bytes(&o.stdout).to_lowercase();
-                    text.contains("disabled") || text.contains("отключено")
-                }
-                _ => false,
-            }
+            task_com::is_task_disabled(
+                r"\Microsoft\Windows\Customer Experience Improvement Program",
+                "Consolidator",
+            )
+            .unwrap_or_else(|err| {
+                log::warn!(
+                    "[OptimizationEngine] COM ITaskService check failed for CEIP task, using XML fallback: {}",
+                    err
+                );
+                check_ceip_task_disabled_fallback(&sys_root)
+            })
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(windows))]
         {
             false
         }
@@ -518,6 +647,19 @@ pub fn execute_native_rule(rule_id: &str) -> Option<Result<String, String>> {
                 Some(Err(format!("Failed to configure dmwappushservice: {}", e)))
             } else {
                 Some(Ok("Native WinAPI: Stopped & disabled dmwappushservice with read-back verification".to_string()))
+            }
+        }
+        "telemetry_ceip_tasks" => {
+            #[cfg(windows)]
+            {
+                Some(task_com::disable_tasks(
+                    r"\Microsoft\Windows\Customer Experience Improvement Program",
+                    &["Consolidator", "UsbCeip"],
+                ))
+            }
+            #[cfg(not(windows))]
+            {
+                None
             }
         }
         "bloatware_cortana" => {
@@ -700,7 +842,7 @@ fn run_ps_rule_with_progress(
     rule: &OptimizationItem,
     current_step: usize,
     total_steps: usize,
-) -> Result<crate::runner::CommandOutput, AppError> {
+) -> Result<CommandOutput, AppError> {
     use tauri::Emitter;
     runner.run_powershell(&rule.powershell_command).map_err(|e| {
         log::error!(
@@ -722,6 +864,183 @@ fn run_ps_rule_with_progress(
         }
         AppError::Execution(e)
     })
+}
+
+fn strip_trailing_exit_zero(cmd: &str) -> &str {
+    let trimmed = cmd.trim_end();
+    if let Some(prefix) = trimmed.strip_suffix("; exit 0") {
+        prefix.trim_end()
+    } else if let Some(prefix) = trimmed.strip_suffix(";exit 0") {
+        prefix.trim_end()
+    } else {
+        trimmed
+    }
+}
+
+fn build_batched_ps_script(pending_ps: &[(usize, OptimizationItem)]) -> String {
+    let mut script = String::from("$ErrorActionPreference = 'Continue'\n");
+    for (_, rule) in pending_ps {
+        let sanitized_cmd = strip_trailing_exit_zero(&rule.powershell_command);
+        script.push_str(&format!(
+            "$Error.Clear()\n\
+             $LASTEXITCODE = 0\n\
+             Write-Output \"::WISCRIPTS_RULE_START::{id}\"\n\
+             try {{\n\
+                 {cmd}\n\
+                 if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{\n\
+                     throw \"ExitCode:$LASTEXITCODE\"\n\
+                 }}\n\
+                 Write-Output \"::WISCRIPTS_RULE_OK::{id}\"\n\
+             }} catch {{\n\
+                 $errText = ($_.ToString() -replace \"[\\r\\n]+\", \" \").Trim()\n\
+                 Write-Output \"::WISCRIPTS_RULE_ERR::{id}::$errText\"\n\
+             }}\n",
+            id = rule.id,
+            cmd = sanitized_cmd
+        ));
+    }
+    script.push_str("exit 0\n");
+    script
+}
+
+fn parse_batched_ps_output(
+    pending_ps: &[(usize, OptimizationItem)],
+    batch_output: &CommandOutput,
+) -> Vec<(usize, CommandOutput)> {
+    use std::collections::HashMap;
+
+    struct RuleAccum {
+        stdout: String,
+        stderr: String,
+        exit_code: Option<i32>,
+    }
+
+    let mut per_rule: HashMap<&str, RuleAccum> = pending_ps
+        .iter()
+        .map(|(_, rule)| {
+            (
+                rule.id.as_str(),
+                RuleAccum {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    exit_code: None,
+                },
+            )
+        })
+        .collect();
+
+    let mut active_id: Option<String> = None;
+    for raw_line in batch_output.stdout.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if let Some(id) = line.strip_prefix("::WISCRIPTS_RULE_START::") {
+            if per_rule.contains_key(id) {
+                active_id = Some(id.to_string());
+                continue;
+            }
+        }
+        if let Some(id) = line.strip_prefix("::WISCRIPTS_RULE_OK::") {
+            if let Some(acc) = per_rule.get_mut(id) {
+                acc.exit_code = Some(0);
+                active_id = None;
+                continue;
+            }
+        }
+        if let Some(rest) = line.strip_prefix("::WISCRIPTS_RULE_ERR::") {
+            if let Some((id, err_msg)) = rest.split_once("::") {
+                if let Some(acc) = per_rule.get_mut(id) {
+                    acc.exit_code = Some(1);
+                    acc.stderr = err_msg.to_string();
+                    active_id = None;
+                    continue;
+                }
+            }
+        }
+        if let Some(ref cur_id) = active_id {
+            if let Some(acc) = per_rule.get_mut(cur_id.as_str()) {
+                if !acc.stdout.is_empty() {
+                    acc.stdout.push('\n');
+                }
+                acc.stdout.push_str(line);
+            }
+        }
+    }
+
+    pending_ps
+        .iter()
+        .map(|(idx, rule)| {
+            let acc = per_rule.remove(rule.id.as_str()).unwrap();
+            let output = match acc.exit_code {
+                Some(code) => CommandOutput {
+                    exit_code: code,
+                    stdout: acc.stdout,
+                    stderr: acc.stderr,
+                },
+                None => CommandOutput {
+                    exit_code: if batch_output.exit_code != 0 {
+                        batch_output.exit_code
+                    } else {
+                        1
+                    },
+                    stdout: acc.stdout,
+                    stderr: if acc.stderr.is_empty() {
+                        batch_output.stderr.clone()
+                    } else {
+                        acc.stderr
+                    },
+                },
+            };
+            (*idx, output)
+        })
+        .collect()
+}
+
+fn emit_step_result(
+    app: Option<&tauri::AppHandle>,
+    rule_id: &str,
+    rule_title: &str,
+    current_step: usize,
+    total_steps: usize,
+    output: &CommandOutput,
+) -> bool {
+    use tauri::Emitter;
+    let action_success = output.exit_code == 0;
+    if action_success {
+        log::info!(
+            "[OptimizationEngine] Rule '{}' executed successfully (exit_code=0)",
+            rule_id
+        );
+        if let Some(app_handle) = app {
+            let payload = TaskProgressPayload {
+                current_step,
+                total_steps,
+                message: format!(
+                    "Completed step {}/{}: {}",
+                    current_step, total_steps, rule_title
+                ),
+                is_error: false,
+            };
+            let _ = app_handle.emit("task-progress", &payload);
+        }
+    } else {
+        log::warn!(
+            "[OptimizationEngine] Rule '{}' execution returned non-zero exit code: {}",
+            rule_id,
+            output.exit_code
+        );
+        if let Some(app_handle) = app {
+            let payload = TaskProgressPayload {
+                current_step,
+                total_steps,
+                message: format!(
+                    "Error in step {}/{}: {} (exit code {})",
+                    current_step, total_steps, rule_title, output.exit_code
+                ),
+                is_error: true,
+            };
+            let _ = app_handle.emit("task-progress", &payload);
+        }
+    }
+    action_success
 }
 
 pub fn execute(
@@ -784,98 +1103,222 @@ pub fn execute(
         }
     }
 
-    for (idx, rule) in rules.into_iter().enumerate() {
-        let current_step = idx + 1;
-        log::info!(
-            "[OptimizationEngine] Executing step {}/{}: rule ID: '{}', Title: '{}'",
-            current_step,
-            total_steps,
-            rule.id,
-            rule.title
-        );
-
-        if let Some(app_handle) = app {
-            let payload = TaskProgressPayload {
+    if runner.is_dry_run() || !runner.is_native_enabled() {
+        for (idx, rule) in rules.into_iter().enumerate() {
+            let current_step = idx + 1;
+            log::info!(
+                "[OptimizationEngine] Executing step {}/{}: rule ID: '{}', Title: '{}'",
                 current_step,
                 total_steps,
-                message: format!(
-                    "Executing step {}/{}: {}",
-                    current_step, total_steps, rule.title
-                ),
-                is_error: false,
-            };
-            let _ = app_handle.emit("task-progress", &payload);
-        }
-
-        let output = if runner.is_dry_run() {
-            run_ps_rule_with_progress(app, runner, &rule, current_step, total_steps)?
-        } else if runner.is_native_enabled() {
-            if let Some(native_res) = execute_native_rule(&rule.id) {
-                match native_res {
-                    Ok(stdout_msg) => crate::runner::CommandOutput {
-                        exit_code: 0,
-                        stdout: stdout_msg,
-                        stderr: String::new(),
-                    },
-                    Err(err_msg) => crate::runner::CommandOutput {
-                        exit_code: 1,
-                        stdout: String::new(),
-                        stderr: err_msg,
-                    },
-                }
-            } else {
-                run_ps_rule_with_progress(app, runner, &rule, current_step, total_steps)?
-            }
-        } else {
-            run_ps_rule_with_progress(app, runner, &rule, current_step, total_steps)?
-        };
-
-        let action_success = output.exit_code == 0;
-        if action_success {
-            log::info!(
-                "[OptimizationEngine] Rule '{}' executed successfully (exit_code=0)",
-                rule.id
+                rule.id,
+                rule.title
             );
+
             if let Some(app_handle) = app {
                 let payload = TaskProgressPayload {
                     current_step,
                     total_steps,
                     message: format!(
-                        "Completed step {}/{}: {}",
+                        "Executing step {}/{}: {}",
                         current_step, total_steps, rule.title
                     ),
                     is_error: false,
                 };
                 let _ = app_handle.emit("task-progress", &payload);
             }
-        } else {
-            overall_success = false;
-            log::warn!(
-                "[OptimizationEngine] Rule '{}' execution returned non-zero exit code: {}",
+
+            let output = run_ps_rule_with_progress(app, runner, &rule, current_step, total_steps)?;
+            if !emit_step_result(
+                app,
+                &rule.id,
+                &rule.title,
+                current_step,
+                total_steps,
+                &output,
+            ) {
+                overall_success = false;
+            }
+
+            executed_actions.push(ExecutedAction {
+                id: rule.id,
+                name: rule.title,
+                command: rule.powershell_command,
+                output,
+                skipped: false,
+            });
+        }
+    } else {
+        let mut actions_by_idx: Vec<Option<ExecutedAction>> = vec![None; total_steps];
+        let mut pending_ps: Vec<(usize, OptimizationItem)> = Vec::new();
+
+        for (idx, rule) in rules.into_iter().enumerate() {
+            let current_step = idx + 1;
+            if let Some(native_res) = execute_native_rule(&rule.id) {
+                log::info!(
+                    "[OptimizationEngine] Executing native step {}/{}: rule ID: '{}', Title: '{}'",
+                    current_step,
+                    total_steps,
+                    rule.id,
+                    rule.title
+                );
+                if let Some(app_handle) = app {
+                    let payload = TaskProgressPayload {
+                        current_step,
+                        total_steps,
+                        message: format!(
+                            "Executing step {}/{}: {}",
+                            current_step, total_steps, rule.title
+                        ),
+                        is_error: false,
+                    };
+                    let _ = app_handle.emit("task-progress", &payload);
+                }
+                let output = match native_res {
+                    Ok(stdout_msg) => CommandOutput {
+                        exit_code: 0,
+                        stdout: stdout_msg,
+                        stderr: String::new(),
+                    },
+                    Err(err_msg) => CommandOutput {
+                        exit_code: 1,
+                        stdout: String::new(),
+                        stderr: err_msg,
+                    },
+                };
+                if !emit_step_result(
+                    app,
+                    &rule.id,
+                    &rule.title,
+                    current_step,
+                    total_steps,
+                    &output,
+                ) {
+                    overall_success = false;
+                }
+                actions_by_idx[idx] = Some(ExecutedAction {
+                    id: rule.id,
+                    name: rule.title,
+                    command: rule.powershell_command,
+                    output,
+                    skipped: false,
+                });
+            } else {
+                pending_ps.push((idx, rule));
+            }
+        }
+
+        if pending_ps.len() == 1 {
+            let (idx, rule) = pending_ps.remove(0);
+            let current_step = idx + 1;
+            log::info!(
+                "[OptimizationEngine] Executing PowerShell step {}/{}: rule ID: '{}', Title: '{}'",
+                current_step,
+                total_steps,
                 rule.id,
-                output.exit_code
+                rule.title
             );
             if let Some(app_handle) = app {
                 let payload = TaskProgressPayload {
                     current_step,
                     total_steps,
                     message: format!(
-                        "Error in step {}/{}: {} (exit code {})",
-                        current_step, total_steps, rule.title, output.exit_code
+                        "Executing step {}/{}: {}",
+                        current_step, total_steps, rule.title
                     ),
-                    is_error: true,
+                    is_error: false,
                 };
                 let _ = app_handle.emit("task-progress", &payload);
             }
+            let output = run_ps_rule_with_progress(app, runner, &rule, current_step, total_steps)?;
+            if !emit_step_result(
+                app,
+                &rule.id,
+                &rule.title,
+                current_step,
+                total_steps,
+                &output,
+            ) {
+                overall_success = false;
+            }
+            actions_by_idx[idx] = Some(ExecutedAction {
+                id: rule.id,
+                name: rule.title,
+                command: rule.powershell_command,
+                output,
+                skipped: false,
+            });
+        } else if pending_ps.len() > 1 {
+            log::info!(
+                "[OptimizationEngine] Batching {} non-native PowerShell rules into a single invocation",
+                pending_ps.len()
+            );
+            for &(idx, ref rule) in &pending_ps {
+                let current_step = idx + 1;
+                if let Some(app_handle) = app {
+                    let payload = TaskProgressPayload {
+                        current_step,
+                        total_steps,
+                        message: format!(
+                            "Executing step {}/{}: {}",
+                            current_step, total_steps, rule.title
+                        ),
+                        is_error: false,
+                    };
+                    let _ = app_handle.emit("task-progress", &payload);
+                }
+            }
+
+            let batched_script = build_batched_ps_script(&pending_ps);
+            let batch_output = runner.run_powershell(&batched_script).map_err(|e| {
+                log::error!("[OptimizationEngine] Batched PowerShell run failed: {}", e);
+                if let Some(app_handle) = app {
+                    for &(idx, ref rule) in &pending_ps {
+                        let payload = TaskProgressPayload {
+                            current_step: idx + 1,
+                            total_steps,
+                            message: format!(
+                                "Failed step {}/{}: {}: {}",
+                                idx + 1,
+                                total_steps,
+                                rule.title,
+                                e
+                            ),
+                            is_error: true,
+                        };
+                        let _ = app_handle.emit("task-progress", &payload);
+                    }
+                }
+                AppError::Execution(e)
+            })?;
+
+            let parsed_outputs = parse_batched_ps_output(&pending_ps, &batch_output);
+            let mut rule_map: std::collections::HashMap<usize, OptimizationItem> =
+                pending_ps.into_iter().collect();
+
+            for (idx, output) in parsed_outputs {
+                let rule = rule_map.remove(&idx).unwrap();
+                let current_step = idx + 1;
+                if !emit_step_result(
+                    app,
+                    &rule.id,
+                    &rule.title,
+                    current_step,
+                    total_steps,
+                    &output,
+                ) {
+                    overall_success = false;
+                }
+                actions_by_idx[idx] = Some(ExecutedAction {
+                    id: rule.id,
+                    name: rule.title,
+                    command: rule.powershell_command,
+                    output,
+                    skipped: false,
+                });
+            }
         }
 
-        executed_actions.push(ExecutedAction {
-            id: rule.id,
-            name: rule.title,
-            command: rule.powershell_command,
-            output,
-            skipped: false,
-        });
+        executed_actions.extend(actions_by_idx.into_iter().flatten());
     }
 
     let elapsed_ms = start_time.elapsed().as_millis() as u64;
@@ -1071,6 +1514,80 @@ mod tests {
         assert!(execute_native_rule("non_existent_rule").is_none());
         assert!(execute_native_rule("ui_show_file_extensions").is_some());
         assert!(execute_native_rule("privacy_advertising_id").is_some());
+    }
+
+    #[test]
+    fn test_batched_ps_script_builder_and_parser() {
+        let rules = preview(&[
+            "disk_clean_temp".to_string(),
+            "disk_clean_delivery_optimization".to_string(),
+        ])
+        .unwrap();
+        let pending: Vec<(usize, OptimizationItem)> = rules.into_iter().enumerate().collect();
+        let script = build_batched_ps_script(&pending);
+
+        assert!(!script.contains("Remove-Item -Path \"$env:TEMP\\*\" -Recurse -Force -ErrorAction SilentlyContinue; Remove-Item -Path \"$env:SystemRoot\\Temp\\*\" -Recurse -Force -ErrorAction SilentlyContinue; exit 0\n"));
+        assert!(script.contains("::WISCRIPTS_RULE_START::disk_clean_temp"));
+        assert!(script.contains("::WISCRIPTS_RULE_OK::disk_clean_delivery_optimization"));
+
+        let mock_out = CommandOutput {
+            exit_code: 0,
+            stdout: "::WISCRIPTS_RULE_START::disk_clean_temp\r\ncleaned\r\n::WISCRIPTS_RULE_OK::disk_clean_temp\r\n::WISCRIPTS_RULE_START::disk_clean_delivery_optimization\r\n::WISCRIPTS_RULE_ERR::disk_clean_delivery_optimization::Access denied\r\n".to_string(),
+            stderr: String::new(),
+        };
+        let parsed = parse_batched_ps_output(&pending, &mock_out);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].1.exit_code, 0);
+        assert_eq!(parsed[0].1.stdout, "cleaned");
+        assert_eq!(parsed[1].1.exit_code, 1);
+        assert_eq!(parsed[1].1.stderr, "Access denied");
+    }
+
+    struct NativeBatchMockRunner {
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl CommandRunner for NativeBatchMockRunner {
+        fn run_powershell(&self, script: &str) -> Result<CommandOutput, String> {
+            self.calls.lock().unwrap().push(script.to_string());
+            Ok(CommandOutput {
+                exit_code: 0,
+                stdout: "::WISCRIPTS_RULE_START::disk_clean_temp\n::WISCRIPTS_RULE_OK::disk_clean_temp\n::WISCRIPTS_RULE_START::disk_clean_delivery_optimization\n::WISCRIPTS_RULE_OK::disk_clean_delivery_optimization\n".to_string(),
+                stderr: String::new(),
+            })
+        }
+
+        fn run_cmd(&self, _command: &str) -> Result<CommandOutput, String> {
+            unreachable!()
+        }
+
+        fn is_dry_run(&self) -> bool {
+            false
+        }
+
+        fn is_native_enabled(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn test_execute_batches_non_native_ps_rules_into_single_call() {
+        let runner = NativeBatchMockRunner {
+            calls: std::sync::Mutex::new(Vec::new()),
+        };
+        let selected = vec![
+            "disk_clean_temp".to_string(),
+            "disk_clean_delivery_optimization".to_string(),
+        ];
+        let summary = execute(None, &runner, &selected, false).unwrap();
+
+        assert!(summary.success);
+        assert_eq!(summary.executed_actions.len(), 2);
+        assert_eq!(
+            runner.calls.lock().unwrap().len(),
+            1,
+            "Multiple non-native PS rules must batch into a single run_powershell invocation"
+        );
     }
 
     #[test]

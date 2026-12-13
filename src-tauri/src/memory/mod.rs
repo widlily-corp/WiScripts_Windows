@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Mutex,
+    Condvar, Mutex,
 };
 use crate::error::AppError;
 
@@ -95,6 +95,7 @@ impl Default for AutoTrimmerConfig {
 }
 
 static AUTO_TRIMMER_CONFIG: Mutex<Option<AutoTrimmerConfig>> = Mutex::new(None);
+static AUTO_TRIMMER_CV: Condvar = Condvar::new();
 static AUTO_TRIMMER_RUNNING: AtomicBool = AtomicBool::new(false);
 
 type NtSetSystemInformationFn = unsafe extern "system" fn(
@@ -215,7 +216,13 @@ fn query_system_memory_status() -> Result<(u64, u64, f32), String> {
 }
 
 #[tauri::command]
-pub fn get_memory_breakdown() -> Result<MemoryBreakdown, AppError> {
+pub async fn get_memory_breakdown() -> Result<MemoryBreakdown, AppError> {
+    tauri::async_runtime::spawn_blocking(get_memory_breakdown_blocking)
+        .await
+        .map_err(|e| AppError::Execution(format!("Join error in get_memory_breakdown: {}", e)))?
+}
+
+pub fn get_memory_breakdown_blocking() -> Result<MemoryBreakdown, AppError> {
     #[cfg(windows)]
     {
         unsafe {
@@ -285,7 +292,13 @@ pub fn get_memory_breakdown() -> Result<MemoryBreakdown, AppError> {
 }
 
 #[tauri::command]
-pub fn purge_standby_memory(mode: StandbyPurgeMode) -> Result<PurgeResult, AppError> {
+pub async fn purge_standby_memory(mode: StandbyPurgeMode) -> Result<PurgeResult, AppError> {
+    tauri::async_runtime::spawn_blocking(move || purge_standby_memory_blocking(mode))
+        .await
+        .map_err(|e| AppError::Execution(format!("Join error in purge_standby_memory: {}", e)))?
+}
+
+pub fn purge_standby_memory_blocking(mode: StandbyPurgeMode) -> Result<PurgeResult, AppError> {
     #[cfg(windows)]
     {
         let before_mem = query_system_memory_status().unwrap_or((0, 0, 0.0));
@@ -331,7 +344,13 @@ pub fn purge_standby_memory(mode: StandbyPurgeMode) -> Result<PurgeResult, AppEr
 }
 
 #[tauri::command]
-pub fn purge_working_sets(excluded_pids: Vec<u32>) -> Result<PurgeResult, AppError> {
+pub async fn purge_working_sets(excluded_pids: Vec<u32>) -> Result<PurgeResult, AppError> {
+    tauri::async_runtime::spawn_blocking(move || purge_working_sets_blocking(excluded_pids))
+        .await
+        .map_err(|e| AppError::Execution(format!("Join error in purge_working_sets: {}", e)))?
+}
+
+pub fn purge_working_sets_blocking(excluded_pids: Vec<u32>) -> Result<PurgeResult, AppError> {
     let configured_exclusions = AUTO_TRIMMER_CONFIG
         .lock()
         .ok()
@@ -486,51 +505,48 @@ fn start_background_auto_trimmer_if_needed() {
 
     std::thread::spawn(move || {
         log::info!("RAM auto-trimmer background thread initialized");
-        while AUTO_TRIMMER_RUNNING.load(Ordering::SeqCst) {
-            let config_opt = {
-                let guard = AUTO_TRIMMER_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
-                guard.clone()
-            };
-
-            if let Some(config) = config_opt {
-                if config.enabled {
-                    #[cfg(windows)]
-                    {
-                        if let Ok((_, _, usage_percent)) = query_system_memory_status() {
-                            if usage_percent >= config.threshold_percent {
-                                log::info!(
-                                    "RAM auto-trimmer triggered at {:.1}% (threshold: {:.1}%)",
-                                    usage_percent,
-                                    config.threshold_percent
-                                );
-
-                                if config.purge_standby {
-                                    let _ = execute_standby_purge_internal(StandbyPurgeMode::All);
-                                }
-
-                                if config.purge_working_sets {
-                                    let _ = purge_working_sets_with_exclusions(
-                                        Vec::new(),
-                                        &config.excluded_process_names,
-                                    );
-                                }
-                            }
+        loop {
+            let config = {
+                let mut guard = AUTO_TRIMMER_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    match guard.as_ref() {
+                        Some(cfg) if cfg.enabled => break cfg.clone(),
+                        _ => {
+                            // Park with zero CPU wakeups until auto-trimmer is enabled
+                            guard = AUTO_TRIMMER_CV.wait(guard).unwrap_or_else(|e| e.into_inner());
                         }
                     }
                 }
+            };
 
-                let interval = config.interval_seconds.max(10);
-                for _ in 0..interval {
-                    if !AUTO_TRIMMER_RUNNING.load(Ordering::SeqCst) {
-                        break;
+            #[cfg(windows)]
+            {
+                if let Ok((_, _, usage_percent)) = query_system_memory_status() {
+                    if usage_percent >= config.threshold_percent {
+                        log::info!(
+                            "RAM auto-trimmer triggered at {:.1}% (threshold: {:.1}%)",
+                            usage_percent,
+                            config.threshold_percent
+                        );
+
+                        if config.purge_standby {
+                            let _ = execute_standby_purge_internal(StandbyPurgeMode::All);
+                        }
+
+                        if config.purge_working_sets {
+                            let _ = purge_working_sets_with_exclusions(
+                                Vec::new(),
+                                &config.excluded_process_names,
+                            );
+                        }
                     }
-                    std::thread::sleep(std::time::Duration::from_secs(1));
                 }
-            } else {
-                std::thread::sleep(std::time::Duration::from_secs(5));
             }
+
+            let interval = std::time::Duration::from_secs(config.interval_seconds.max(10));
+            let guard = AUTO_TRIMMER_CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = AUTO_TRIMMER_CV.wait_timeout(guard, interval);
         }
-        log::info!("RAM auto-trimmer background thread terminated");
     });
 }
 
@@ -547,9 +563,8 @@ pub fn configure_ram_auto_trimmer(
 
     if config.enabled {
         start_background_auto_trimmer_if_needed();
-    } else {
-        AUTO_TRIMMER_RUNNING.store(false, Ordering::SeqCst);
     }
+    AUTO_TRIMMER_CV.notify_all();
 
     Ok(config)
 }

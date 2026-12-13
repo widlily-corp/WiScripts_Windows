@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(windows)]
@@ -82,6 +82,7 @@ struct DaemonInternalState {
 }
 
 static DAEMON_STATE: Mutex<Option<DaemonInternalState>> = Mutex::new(None);
+static DAEMON_CV: Condvar = Condvar::new();
 static MONITOR_THREAD_RUNNING: AtomicBool = AtomicBool::new(false);
 
 const KNOWN_GAME_EXECUTABLES: &[&str] = &[
@@ -462,7 +463,7 @@ pub fn optimize_game_process(config: GameOptimizationConfig) -> Result<DaemonSta
 
         // 3. Purge Standby Memory
         if config.purge_standby_ram {
-            let _ = crate::memory::purge_standby_memory(crate::memory::StandbyPurgeMode::All);
+            let _ = crate::memory::purge_standby_memory_blocking(crate::memory::StandbyPurgeMode::All);
         }
 
         // 4. Suspend non-essential services
@@ -510,8 +511,9 @@ pub fn optimize_game_process(config: GameOptimizationConfig) -> Result<DaemonSta
             state.status.clone()
         };
 
-        // Ensure background monitor thread is running
+        // Ensure background monitor thread is running and wake it immediately
         ensure_monitor_thread_running();
+        DAEMON_CV.notify_all();
 
         Ok(status)
     }
@@ -577,10 +579,13 @@ pub fn restore_game_process() -> Result<DaemonStatus, AppError> {
         remove_session_journal();
 
         let mut lock = lock_daemon_state();
-        Ok(lock
+        let status = lock
             .get_or_insert_with(default_daemon_internal_state)
             .status
-            .clone())
+            .clone();
+        drop(lock);
+        DAEMON_CV.notify_all();
+        Ok(status)
     }
 
     #[cfg(not(windows))]
@@ -612,6 +617,7 @@ pub fn set_daemon_auto_detect(enabled: bool) -> Result<DaemonStatus, AppError> {
         state.status.clone()
     };
     ensure_monitor_thread_running();
+    DAEMON_CV.notify_all();
     Ok(status)
 }
 
@@ -641,14 +647,17 @@ fn ensure_monitor_thread_running() {
         std::thread::spawn(|| {
             log::info!("[Daemon] Background monitor thread started.");
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(1500));
-
                 let (boosted_pid, auto_detect) = {
-                    let lock = DAEMON_STATE.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(ref state) = *lock {
-                        (state.status.boosted_pid, state.status.auto_detect)
-                    } else {
-                        (None, false)
+                    let mut lock = DAEMON_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        let (pid, auto) = match *lock {
+                            Some(ref state) => (state.status.boosted_pid, state.status.auto_detect),
+                            None => (None, false),
+                        };
+                        if pid.is_some() || auto {
+                            break (pid, auto);
+                        }
+                        lock = DAEMON_CV.wait(lock).unwrap_or_else(|e| e.into_inner());
                     }
                 };
 
@@ -699,6 +708,10 @@ fn ensure_monitor_thread_running() {
                         }
                     }
                 }
+
+                // Active monitoring interval; wakes immediately on state transitions
+                let lock = DAEMON_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = DAEMON_CV.wait_timeout(lock, std::time::Duration::from_millis(1500));
             }
         });
     }

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+#[cfg(not(windows))]
 use std::time::{Duration, Instant};
 
 /// Represents raw output of a executed process.
@@ -94,46 +95,96 @@ fn run_command_with_timeout(mut cmd: Command, timeout_secs: u64) -> Result<Comma
         buf
     });
 
-    let start = Instant::now();
-    let timeout = Duration::from_secs(timeout_secs);
+    let child_pid = child.id();
 
-    loop {
-        let child_pid = child.id();
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let exit_code = status.code().unwrap_or(-1);
-                let stdout_bytes = stdout_handle.join().unwrap_or_default();
-                let stderr_bytes = stderr_handle.join().unwrap_or_default();
-                let stdout = decode_bytes(&stdout_bytes);
-                let stderr = decode_bytes(&stderr_bytes);
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+        use windows::Win32::System::Threading::WaitForSingleObject;
 
-                return Ok(CommandOutput {
-                    exit_code,
-                    stdout,
-                    stderr,
-                });
-            }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
+        let timeout_ms = timeout_secs
+            .saturating_mul(1000)
+            .min((u32::MAX - 1) as u64) as u32;
+        let wait_res = unsafe { WaitForSingleObject(HANDLE(child.as_raw_handle()), timeout_ms) };
+
+        if wait_res == WAIT_OBJECT_0 {
+            let status = child
+                .wait()
+                .map_err(|e| format!("Error waiting for process exit: {}", e))?;
+            let exit_code = status.code().unwrap_or(-1);
+            let stdout_bytes = stdout_handle.join().unwrap_or_default();
+            let stderr_bytes = stderr_handle.join().unwrap_or_default();
+            let stdout = decode_bytes(&stdout_bytes);
+            let stderr = decode_bytes(&stderr_bytes);
+
+            return Ok(CommandOutput {
+                exit_code,
+                stdout,
+                stderr,
+            });
+        }
+
+        crate::script_runner::kill_process_tree(child_pid);
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = stdout_handle.join();
+        let _ = stderr_handle.join();
+
+        if wait_res == WAIT_TIMEOUT {
+            return Err(format!(
+                "Process execution timed out after {} seconds",
+                timeout_secs
+            ));
+        }
+        return Err(format!(
+            "Error waiting for process handle (WaitForSingleObject returned {:?})",
+            wait_res
+        ));
+    }
+
+    #[cfg(not(windows))]
+    {
+        let start = Instant::now();
+        let timeout = Duration::from_secs(timeout_secs);
+
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let exit_code = status.code().unwrap_or(-1);
+                    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+                    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+                    let stdout = decode_bytes(&stdout_bytes);
+                    let stderr = decode_bytes(&stderr_bytes);
+
+                    return Ok(CommandOutput {
+                        exit_code,
+                        stdout,
+                        stderr,
+                    });
+                }
+                Ok(None) => {
+                    if start.elapsed() >= timeout {
+                        crate::script_runner::kill_process_tree(child_pid);
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = stdout_handle.join();
+                        let _ = stderr_handle.join();
+                        return Err(format!(
+                            "Process execution timed out after {} seconds",
+                            timeout_secs
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                Err(e) => {
                     crate::script_runner::kill_process_tree(child_pid);
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = stdout_handle.join();
                     let _ = stderr_handle.join();
-                    return Err(format!(
-                        "Process execution timed out after {} seconds",
-                        timeout_secs
-                    ));
+                    return Err(format!("Error checking process status: {}", e));
                 }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(e) => {
-                crate::script_runner::kill_process_tree(child_pid);
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
-                return Err(format!("Error checking process status: {}", e));
             }
         }
     }

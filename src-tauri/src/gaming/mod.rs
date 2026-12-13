@@ -302,7 +302,13 @@ pub fn calculate_latency_status(latency_us: f64) -> String {
 }
 
 #[tauri::command]
-pub fn get_latency_metrics() -> Result<LatencyMetrics, AppError> {
+pub async fn get_latency_metrics() -> Result<LatencyMetrics, AppError> {
+    tauri::async_runtime::spawn_blocking(get_latency_metrics_blocking)
+        .await
+        .map_err(|e| AppError::Execution(format!("Join error in get_latency_metrics: {}", e)))?
+}
+
+pub fn get_latency_metrics_blocking() -> Result<LatencyMetrics, AppError> {
     #[cfg(windows)]
     {
         let current_latency = measure_scheduler_wakeup_jitter_us();
@@ -406,20 +412,25 @@ pub fn set_timer_resolution(resolution_100ns: u32) -> Result<TimerResolutionInfo
 }
 
 #[tauri::command]
-pub fn toggle_game_boost(
+pub async fn toggle_game_boost(
+    target_pid: Option<u32>,
+    enable: bool,
+) -> Result<GameBoostStatus, AppError> {
+    tauri::async_runtime::spawn_blocking(move || toggle_game_boost_blocking(target_pid, enable))
+        .await
+        .map_err(|e| AppError::Execution(format!("Join error in toggle_game_boost: {}", e)))?
+}
+
+pub fn toggle_game_boost_blocking(
     target_pid: Option<u32>,
     enable: bool,
 ) -> Result<GameBoostStatus, AppError> {
     #[cfg(windows)]
     {
-        let mut state = GAME_BOOST_STATE
-            .lock()
-            .map_err(|e| AppError::System(format!("Failed to lock GAME_BOOST_STATE: {}", e)))?;
-
         let non_essential_services = ["SysMain", "DiagTrack", "WSearch", "Spooler"];
 
         if enable {
-            // 1. Identify target process
+            // 1. Identify target process (outside GAME_BOOST_STATE lock)
             let selected_pid = target_pid.or_else(get_foreground_process_id);
             let mut process_name = None;
 
@@ -443,7 +454,7 @@ pub fn toggle_game_boost(
             // 2. Set high-resolution timer (0.5ms = 5000 100ns units)
             let timer_applied = set_nt_timer_resolution(5000, true).is_ok();
 
-            // 3. Suspend non-essential gaming services
+            // 3. Suspend non-essential gaming services (outside GAME_BOOST_STATE lock)
             let mut stopped_services = Vec::new();
             for svc in &non_essential_services {
                 if let Ok(status) = crate::winapi::services::query_service_status(svc) {
@@ -454,6 +465,9 @@ pub fn toggle_game_boost(
                 }
             }
 
+            let mut state = GAME_BOOST_STATE
+                .lock()
+                .map_err(|e| AppError::System(format!("Failed to lock GAME_BOOST_STATE: {}", e)))?;
             state.enabled = true;
             state.boosted_pid = selected_pid;
             state.boosted_process_name = process_name.clone();
@@ -468,19 +482,25 @@ pub fn toggle_game_boost(
                 timer_resolution_applied: timer_applied,
             })
         } else {
-            // Restore services that were suspended
-            for svc in &state.suspended_services {
+            let services_to_restore = {
+                let mut state = GAME_BOOST_STATE
+                    .lock()
+                    .map_err(|e| AppError::System(format!("Failed to lock GAME_BOOST_STATE: {}", e)))?;
+                let svcs = std::mem::take(&mut state.suspended_services);
+                state.enabled = false;
+                state.boosted_pid = None;
+                state.boosted_process_name = None;
+                state.timer_resolution_applied = false;
+                svcs
+            };
+
+            // Restore services that were suspended (outside GAME_BOOST_STATE lock)
+            for svc in &services_to_restore {
                 let _ = crate::winapi::services::start_service(svc);
             }
 
             // Restore timer resolution
             let _ = set_nt_timer_resolution(156250, false);
-
-            state.enabled = false;
-            state.boosted_pid = None;
-            state.boosted_process_name = None;
-            state.suspended_services.clear();
-            state.timer_resolution_applied = false;
 
             Ok(GameBoostStatus {
                 enabled: false,

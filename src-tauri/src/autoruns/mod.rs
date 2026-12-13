@@ -110,7 +110,7 @@ fn authenticode_cache() -> &'static Mutex<HashMap<AuthCacheKey, AuthVerifyResult
 
 #[cfg(target_os = "windows")]
 fn expand_env_and_system_root(raw: &str) -> String {
-    let mut s = raw.trim().trim_matches('"').to_string();
+    let mut s = raw.trim().to_string();
     if s.is_empty() {
         return s;
     }
@@ -372,8 +372,8 @@ fn verify_authenticode_uncached(path: &Path) -> AuthVerifyResult {
 
 #[cfg(target_os = "windows")]
 fn verify_authenticode_cached(raw_path: &str) -> AuthVerifyResult {
-    let trimmed = raw_path.trim().trim_matches('"');
-    if trimmed.is_empty() {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.trim_matches('"').is_empty() {
         return AuthVerifyResult {
             status: "Unknown".to_string(),
             publisher: "Unknown".to_string(),
@@ -2309,15 +2309,29 @@ mod tests {
     #[test]
     fn test_native_authenticode_cache_and_unsigned_file() {
         let dir = tempfile::tempdir().unwrap();
-        let fake_exe = dir.path().join("non_pe_test.exe");
+        let spaced_dir = dir.path().join("My Test App");
+        fs::create_dir_all(&spaced_dir).unwrap();
+        let fake_exe = spaced_dir.join("non_pe_test.exe");
         fs::write(&fake_exe, b"MZ_FAKE_NON_PE").unwrap();
         let path_str = fake_exe.to_string_lossy().to_string();
 
         let status = verify_file_authenticode(path_str.clone()).unwrap();
         assert_eq!(status, "Unknown");
 
-        let cached_res = verify_authenticode_cached(&path_str);
+        // Quoted command with spaces + arguments must resolve to the same file
+        let quoted_cmd_with_args = format!("\"{}\" --background --silent", path_str);
+        let resolved = resolve_existing_file_for_sig(&quoted_cmd_with_args)
+            .expect("Quoted command with spaces and args must resolve");
+        assert_eq!(resolved.0, fake_exe);
+
+        let cached_res = verify_authenticode_cached(&quoted_cmd_with_args);
         assert_eq!(cached_res.status, "Unknown");
+
+        // %SystemRoot% quoted command with args must resolve to notepad.exe
+        let sysroot_cmd = r#""%SystemRoot%\System32\notepad.exe" /A"#;
+        let resolved_sys = resolve_existing_file_for_sig(sysroot_cmd)
+            .expect("%SystemRoot% quoted path with args must resolve");
+        assert!(resolved_sys.0.exists());
 
         // Real Windows executable should verify without error and populate cache
         let explorer_res = verify_authenticode_cached(r"C:\Windows\explorer.exe");

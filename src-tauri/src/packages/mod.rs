@@ -2,7 +2,11 @@ use crate::error::AppError;
 use crate::odt::escape_powershell_literal;
 use crate::optimization::TaskProgressPayload;
 use crate::runner::{decode_bytes, CommandOutput, CommandRunner, ExecutedAction, ExecutionSummary};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
@@ -472,44 +476,252 @@ pub fn winget_update(
     })
 }
 
+/// Parses `(Name, PublisherId)` from a standard AppX `PackageFullName`
+/// (`<Name>_<Version>_<Architecture>_<ResourceId>_<PublisherId>`).
+pub fn parse_uwp_identity_from_full_name(package_full_name: &str) -> Option<(String, String)> {
+    let trimmed = package_full_name.trim();
+    let first_sep = trimmed.find('_')?;
+    let last_sep = trimmed.rfind('_')?;
+    if first_sep == 0 || last_sep <= first_sep || last_sep + 1 >= trimmed.len() {
+        return None;
+    }
+    let name = trimmed[..first_sep].to_string();
+    let publisher_id = trimmed[last_sep + 1..].to_string();
+    Some((name, publisher_id))
+}
+
+/// Extracts `(Option<IdentityName>, is_framework)` from the header of an `AppxManifest.xml` file.
+pub fn parse_appx_manifest_metadata(xml: &str) -> (Option<String>, bool) {
+    let mut identity_name = None;
+    if let Some(id_pos) = xml.find("<Identity") {
+        let after_id = &xml[id_pos..];
+        let tag_end = after_id.find('>').unwrap_or(after_id.len());
+        let identity_tag = &after_id[..tag_end];
+        for attr_prefix in ["Name=\"", "Name='"] {
+            if let Some(attr_pos) = identity_tag.find(attr_prefix) {
+                let quote = attr_prefix.chars().last().unwrap_or('"');
+                let val_start = attr_pos + attr_prefix.len();
+                if let Some(val_end) = identity_tag[val_start..].find(quote) {
+                    let val = identity_tag[val_start..val_start + val_end].trim();
+                    if !val.is_empty() {
+                        identity_name = Some(val.to_string());
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    let is_framework = xml
+        .split_once("<Framework>")
+        .and_then(|(_, rest)| rest.split_once("</Framework>"))
+        .map(|(inner, _)| inner.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+
+    (identity_name, is_framework)
+}
+
+fn read_manifest_head(path: &Path) -> Option<String> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; 16 * 1024];
+    let n = file.read(&mut buf).ok()?;
+    buf.truncate(n);
+    Some(String::from_utf8_lossy(&buf).into_owned())
+}
+
+#[cfg(target_os = "windows")]
+fn enumerate_uwp_apps_from_registry() -> Vec<UwpAppInfo> {
+    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ};
+    use winreg::RegKey;
+
+    #[derive(Default)]
+    struct RegEntryMeta {
+        manifest_path: Option<PathBuf>,
+        is_framework_hint: Option<bool>,
+    }
+
+    let mut entries: HashMap<String, RegEntryMeta> = HashMap::with_capacity(256);
+
+    // 1. Current user AppModel Repository
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok(repo_key) = hkcu.open_subkey_with_flags(
+        "Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages",
+        KEY_READ,
+    ) {
+        for sub_name in repo_key.enum_keys().flatten() {
+            if parse_uwp_identity_from_full_name(&sub_name).is_none() {
+                continue;
+            }
+            let manifest_path = repo_key
+                .open_subkey_with_flags(&sub_name, KEY_READ)
+                .ok()
+                .and_then(|sub| sub.get_value::<String, _>("PackageRootFolder").ok())
+                .filter(|s| !s.is_empty())
+                .map(|root| PathBuf::from(root).join("AppxManifest.xml"));
+
+            let meta = entries.entry(sub_name).or_default();
+            if meta.manifest_path.is_none() {
+                meta.manifest_path = manifest_path;
+            }
+        }
+    }
+
+    // 2. Machine-wide AppxAllUserStore Applications
+    let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+    if let Ok(all_user_key) = hklm.open_subkey_with_flags(
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Appx\\AppxAllUserStore\\Applications",
+        KEY_READ,
+    ) {
+        for sub_name in all_user_key.enum_keys().flatten() {
+            if parse_uwp_identity_from_full_name(&sub_name).is_none() {
+                continue;
+            }
+            let manifest_path = all_user_key
+                .open_subkey_with_flags(&sub_name, KEY_READ)
+                .ok()
+                .and_then(|sub| sub.get_value::<String, _>("Path").ok())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+
+            let meta = entries.entry(sub_name).or_default();
+            if meta.manifest_path.is_none() {
+                meta.manifest_path = manifest_path;
+            }
+        }
+    }
+
+    // 3. Machine-wide StateRepository Package Cache (provides PackageType & InstalledLocation)
+    if let Ok(state_repo_key) = hklm.open_subkey_with_flags(
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AppModel\\StateRepository\\Cache\\Package\\Data",
+        KEY_READ,
+    ) {
+        for sub_name in state_repo_key.enum_keys().flatten() {
+            let Ok(sub) = state_repo_key.open_subkey_with_flags(&sub_name, KEY_READ) else {
+                continue;
+            };
+            let Ok(full_name) = sub.get_value::<String, _>("PackageFullName") else {
+                continue;
+            };
+            if parse_uwp_identity_from_full_name(&full_name).is_none() {
+                continue;
+            }
+            let pkg_type = sub.get_value::<u32, _>("PackageType").ok();
+            let manifest_path = sub
+                .get_value::<String, _>("InstalledLocation")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .map(|loc| PathBuf::from(loc).join("AppxManifest.xml"));
+
+            let meta = entries.entry(full_name).or_default();
+            if meta.manifest_path.is_none() {
+                meta.manifest_path = manifest_path;
+            }
+            if pkg_type == Some(2) {
+                meta.is_framework_hint = Some(true);
+            } else if meta.is_framework_hint.is_none() && pkg_type.is_some() {
+                meta.is_framework_hint = Some(false);
+            }
+        }
+    }
+
+    if entries.is_empty() {
+        return Vec::new();
+    }
+
+    let items: Vec<(String, RegEntryMeta)> = entries.into_iter().collect();
+    let mut apps: Vec<UwpAppInfo> = items
+        .into_par_iter()
+        .filter_map(|(package_full_name, meta)| {
+            let (parsed_name, publisher_id) =
+                parse_uwp_identity_from_full_name(&package_full_name)?;
+
+            let (manifest_name, manifest_fw) = meta
+                .manifest_path
+                .as_deref()
+                .and_then(read_manifest_head)
+                .map(|xml| parse_appx_manifest_metadata(&xml))
+                .unwrap_or((None, false));
+
+            Some(UwpAppInfo {
+                name: manifest_name.unwrap_or(parsed_name),
+                package_full_name,
+                publisher_id,
+                is_framework: meta.is_framework_hint.unwrap_or(false) || manifest_fw,
+            })
+        })
+        .collect();
+
+    apps.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.package_full_name.cmp(&b.package_full_name))
+    });
+
+    apps
+}
+
+fn simulated_dry_run_uwp_apps() -> Vec<UwpAppInfo> {
+    vec![
+        UwpAppInfo {
+            name: "Microsoft.54482D60F4E4D".to_string(),
+            package_full_name: "Microsoft.54482D60F4E4D_11.2307.4.0_x64__8wekyb3d8bbwe"
+                .to_string(),
+            publisher_id: "8wekyb3d8bbwe".to_string(),
+            is_framework: false,
+        },
+        UwpAppInfo {
+            name: "Microsoft.YourPhone".to_string(),
+            package_full_name: "Microsoft.YourPhone_1.23082.128.0_x64__8wekyb3d8bbwe".to_string(),
+            publisher_id: "8wekyb3d8bbwe".to_string(),
+            is_framework: false,
+        },
+        UwpAppInfo {
+            name: "Microsoft.BingNews".to_string(),
+            package_full_name: "Microsoft.BingNews_4.55.31201.0_x64__8wekyb3d8bbwe".to_string(),
+            publisher_id: "8wekyb3d8bbwe".to_string(),
+            is_framework: false,
+        },
+        UwpAppInfo {
+            name: "Microsoft.XboxApp".to_string(),
+            package_full_name: "Microsoft.XboxApp_48.89.25001.0_x64__8wekyb3d8bbwe".to_string(),
+            publisher_id: "8wekyb3d8bbwe".to_string(),
+            is_framework: false,
+        },
+    ]
+}
+
 /// Retrieves list of installed UWP/AppX packages for debloat management.
+/// Uses fast native Windows Registry enumeration + parallel `rayon` `AppxManifest.xml` parsing,
+/// falling back to PowerShell `Get-AppxPackage` only if registry enumeration returns empty.
 pub fn get_uwp_apps(runner: &dyn CommandRunner) -> Result<Vec<UwpAppInfo>, AppError> {
     log::info!("[PackagesEngine] Querying installed UWP AppX packages");
+
+    if runner.is_dry_run() {
+        log::info!("[PackagesEngine] [DRY-RUN] Returning simulated UWP app listing");
+        return Ok(simulated_dry_run_uwp_apps());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let native_apps = enumerate_uwp_apps_from_registry();
+        if !native_apps.is_empty() {
+            log::info!(
+                "[PackagesEngine] Enumerated {} UWP AppX packages via native Registry + rayon",
+                native_apps.len()
+            );
+            return Ok(native_apps);
+        }
+        log::warn!("[PackagesEngine] Registry AppX enumeration returned empty, falling back to PowerShell");
+    }
 
     let script = "Get-AppxPackage -AllUsers | Select-Object Name, PackageFullName, PublisherId, IsFramework | ConvertTo-Json -Compress";
 
     let output = runner.run_powershell(script).map_err(AppError::Execution)?;
 
-    if runner.is_dry_run() || output.stdout.contains("[DRY-RUN]") {
+    if output.stdout.contains("[DRY-RUN]") {
         log::info!("[PackagesEngine] [DRY-RUN] Returning simulated UWP app listing");
-        return Ok(vec![
-            UwpAppInfo {
-                name: "Microsoft.54482D60F4E4D".to_string(),
-                package_full_name: "Microsoft.54482D60F4E4D_11.2307.4.0_x64__8wekyb3d8bbwe"
-                    .to_string(),
-                publisher_id: "8wekyb3d8bbwe".to_string(),
-                is_framework: false,
-            },
-            UwpAppInfo {
-                name: "Microsoft.YourPhone".to_string(),
-                package_full_name: "Microsoft.YourPhone_1.23082.128.0_x64__8wekyb3d8bbwe"
-                    .to_string(),
-                publisher_id: "8wekyb3d8bbwe".to_string(),
-                is_framework: false,
-            },
-            UwpAppInfo {
-                name: "Microsoft.BingNews".to_string(),
-                package_full_name: "Microsoft.BingNews_4.55.31201.0_x64__8wekyb3d8bbwe".to_string(),
-                publisher_id: "8wekyb3d8bbwe".to_string(),
-                is_framework: false,
-            },
-            UwpAppInfo {
-                name: "Microsoft.XboxApp".to_string(),
-                package_full_name: "Microsoft.XboxApp_48.89.25001.0_x64__8wekyb3d8bbwe".to_string(),
-                publisher_id: "8wekyb3d8bbwe".to_string(),
-                is_framework: false,
-            },
-        ]);
+        return Ok(simulated_dry_run_uwp_apps());
     }
 
     let stdout = output.stdout.trim();
@@ -741,5 +953,51 @@ mod tests {
         assert!(remove_uwp_app(None, &runner, "App'; calc.exe #", true).is_err());
         assert!(validate_winget_package_id("Microsoft.VisualStudioCode").is_ok());
         assert!(validate_uwp_package_full_name("Microsoft.YourPhone_1.23_x64__8wekyb3d8bbwe").is_ok());
+    }
+
+    #[test]
+    fn test_parse_uwp_identity_from_full_name() {
+        let (name, pub_id) = parse_uwp_identity_from_full_name(
+            "Microsoft.YourPhone_1.23082.128.0_x64__8wekyb3d8bbwe",
+        )
+        .unwrap();
+        assert_eq!(name, "Microsoft.YourPhone");
+        assert_eq!(pub_id, "8wekyb3d8bbwe");
+
+        let (name2, pub_id2) = parse_uwp_identity_from_full_name(
+            "1527c705-839a-4832-9118-54d4Bd6a0c89_10.0.19640.1000_neutral_split.scale-100_cw5n1h2txyewy",
+        )
+        .unwrap();
+        assert_eq!(name2, "1527c705-839a-4832-9118-54d4Bd6a0c89");
+        assert_eq!(pub_id2, "cw5n1h2txyewy");
+
+        assert!(parse_uwp_identity_from_full_name("InvalidNoUnderscore").is_none());
+    }
+
+    #[test]
+    fn test_parse_appx_manifest_metadata() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<Package>
+  <Identity Name="Microsoft.VCLibs.140.00" ProcessorArchitecture="x86" Version="14.0.33519.0" />
+  <Properties>
+    <Framework>true</Framework>
+    <DisplayName>VC++ Runtime</DisplayName>
+  </Properties>
+</Package>"#;
+        let (name, is_fw) = parse_appx_manifest_metadata(xml);
+        assert_eq!(name.as_deref(), Some("Microsoft.VCLibs.140.00"));
+        assert!(is_fw);
+
+        let xml_app = r#"<Package><Identity Name="WhatsAppDesktop" Version="1.0" /><Properties><DisplayName>WhatsApp</DisplayName></Properties></Package>"#;
+        let (name_app, is_fw_app) = parse_appx_manifest_metadata(xml_app);
+        assert_eq!(name_app.as_deref(), Some("WhatsAppDesktop"));
+        assert!(!is_fw_app);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn test_native_uwp_registry_enumeration() {
+        let apps = enumerate_uwp_apps_from_registry();
+        assert!(!apps.is_empty(), "Expected at least one UWP package in Windows Registry");
     }
 }

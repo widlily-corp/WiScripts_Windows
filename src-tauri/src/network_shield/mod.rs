@@ -12,16 +12,37 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[cfg(windows)]
 use windows::Win32::{
-    Foundation::CloseHandle,
-    NetworkManagement::IpHelper::{
-        GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6TABLE_OWNER_PID,
-        MIB_TCPTABLE_OWNER_PID, MIB_UDP6TABLE_OWNER_PID, MIB_UDPTABLE_OWNER_PID,
-        TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+    Foundation::{CloseHandle, HANDLE, VARIANT_TRUE},
+    NetworkManagement::{
+        IpHelper::{
+            GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP6TABLE_OWNER_PID,
+            MIB_TCPTABLE_OWNER_PID, MIB_UDP6TABLE_OWNER_PID, MIB_UDPTABLE_OWNER_PID,
+            TCP_TABLE_OWNER_PID_ALL, UDP_TABLE_OWNER_PID,
+        },
+        WindowsFirewall::{
+            INetFwPolicy2, INetFwRule, INetFwRules, NetFwPolicy2, NetFwRule,
+            NET_FW_ACTION_BLOCK, NET_FW_PROFILE2_ALL, NET_FW_PROFILE2_DOMAIN,
+            NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC, NET_FW_RULE_DIRECTION,
+            NET_FW_RULE_DIR_IN, NET_FW_RULE_DIR_OUT,
+        },
     },
     Networking::WinSock::{AF_INET, AF_INET6},
     System::{
+        Com::{
+            CoCreateInstance, CoInitializeEx, CoUninitialize, IDispatch, CLSCTX_INPROC_SERVER,
+            COINIT_MULTITHREADED,
+        },
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+        Ole::IEnumVARIANT,
         ProcessStatus::K32GetProcessImageFileNameW,
-        Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION},
+        Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        },
+        Variant::{VT_DISPATCH, VT_UNKNOWN},
     },
 };
 
@@ -81,16 +102,124 @@ pub fn tcp_state_to_string(state: u32) -> &'static str {
 }
 
 #[cfg(windows)]
-fn get_process_info_map() -> HashMap<u32, (String, Option<String>)> {
-    let mut map = HashMap::new();
-    let mut sys = sysinfo::System::new();
-    sys.refresh_processes();
+struct HandleGuard(HANDLE);
 
-    for (&pid, process) in sys.processes() {
-        let pid_u32 = pid.as_u32();
-        let name = process.name().to_string();
-        let exe_path = process.exe().map(|p| p.to_string_lossy().to_string());
-        map.insert(pid_u32, (name, exe_path));
+#[cfg(windows)]
+impl Drop for HandleGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+struct ComGuard {
+    should_uninit: bool,
+}
+
+#[cfg(windows)]
+impl ComGuard {
+    fn init() -> Result<Self, String> {
+        const RPC_E_CHANGED_MODE_HR: i32 = 0x80010106u32 as i32;
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if hr.is_ok() {
+                Ok(Self {
+                    should_uninit: true,
+                })
+            } else if hr.0 == RPC_E_CHANGED_MODE_HR {
+                Ok(Self {
+                    should_uninit: false,
+                })
+            } else {
+                Err(format!("CoInitializeEx failed: 0x{:08X}", hr.0 as u32))
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn query_process_image_path(pid: u32) -> Option<(String, String)> {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let _guard = HandleGuard(handle);
+        let mut name_buf = [0u16; 1024];
+        let mut size = name_buf.len() as u32;
+
+        if QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            windows::core::PWSTR(name_buf.as_mut_ptr()),
+            &mut size,
+        )
+        .is_ok()
+            && size > 0
+        {
+            let path = String::from_utf16_lossy(&name_buf[..size as usize]);
+            let file_name = path.rsplit('\\').next().unwrap_or(&path).to_string();
+            return Some((file_name, path));
+        }
+
+        let len = K32GetProcessImageFileNameW(handle, &mut name_buf);
+        if len > 0 {
+            let path = String::from_utf16_lossy(&name_buf[..len as usize]);
+            let file_name = path.rsplit('\\').next().unwrap_or(&path).to_string();
+            return Some((file_name, path));
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn get_process_info_map() -> HashMap<u32, (String, Option<String>)> {
+    let mut map = HashMap::with_capacity(256);
+
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return map;
+        };
+        let _snap_guard = HandleGuard(snapshot);
+
+        let mut entry = PROCESSENTRY32W::default();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let pid = entry.th32ProcessID;
+                if pid > 4 {
+                    let name_len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let exe_name = String::from_utf16_lossy(&entry.szExeFile[..name_len]);
+
+                    if let Some((file_name, full_path)) = query_process_image_path(pid) {
+                        map.insert(pid, (file_name, Some(full_path)));
+                    } else if !exe_name.is_empty() {
+                        map.insert(pid, (exe_name, None));
+                    }
+                }
+
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
     }
 
     map
@@ -113,26 +242,8 @@ fn resolve_process(
     }
 
     // Direct fallback using Win32 API
-    unsafe {
-        if let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-            let mut name_buf = [0u16; 1024];
-            let mut size = name_buf.len() as u32;
-
-            if QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, windows::core::PWSTR(name_buf.as_mut_ptr()), &mut size).is_ok() && size > 0 {
-                let _ = CloseHandle(handle);
-                let path = String::from_utf16_lossy(&name_buf[..size as usize]);
-                let file_name = path.rsplit('\\').next().unwrap_or(&path).to_string();
-                return (file_name, Some(path));
-            }
-
-            let len = K32GetProcessImageFileNameW(handle, &mut name_buf);
-            let _ = CloseHandle(handle);
-            if len > 0 {
-                let path = String::from_utf16_lossy(&name_buf[..len as usize]);
-                let file_name = path.rsplit('\\').next().unwrap_or(&path).to_string();
-                return (file_name, Some(path));
-            }
-        }
+    if let Some((file_name, full_path)) = query_process_image_path(pid) {
+        return (file_name, Some(full_path));
     }
 
     (format!("Process [{}]", pid), None)
@@ -397,7 +508,18 @@ fn fetch_udp_ipv6_connections(
 }
 
 #[tauri::command]
-pub fn get_active_network_connections() -> Result<Vec<NetworkConnection>, AppError> {
+pub async fn get_active_network_connections() -> Result<Vec<NetworkConnection>, AppError> {
+    tauri::async_runtime::spawn_blocking(get_active_network_connections_blocking)
+        .await
+        .map_err(|e| {
+            AppError::Execution(format!(
+                "Join error in get_active_network_connections: {}",
+                e
+            ))
+        })?
+}
+
+pub fn get_active_network_connections_blocking() -> Result<Vec<NetworkConnection>, AppError> {
     #[cfg(windows)]
     {
         let mut connections = Vec::with_capacity(128);
@@ -442,119 +564,263 @@ pub fn get_active_network_connections() -> Result<Vec<NetworkConnection>, AppErr
     }
 }
 
+#[cfg(windows)]
+fn format_fw_profiles(mask: i32) -> String {
+    let all_known = NET_FW_PROFILE2_DOMAIN.0 | NET_FW_PROFILE2_PRIVATE.0 | NET_FW_PROFILE2_PUBLIC.0;
+    if mask == NET_FW_PROFILE2_ALL.0 || (mask & all_known) == all_known {
+        return "All".to_string();
+    }
+    let mut parts = Vec::with_capacity(3);
+    if (mask & NET_FW_PROFILE2_DOMAIN.0) != 0 {
+        parts.push("Domain");
+    }
+    if (mask & NET_FW_PROFILE2_PRIVATE.0) != 0 {
+        parts.push("Private");
+    }
+    if (mask & NET_FW_PROFILE2_PUBLIC.0) != 0 {
+        parts.push("Public");
+    }
+    if parts.is_empty() {
+        "All".to_string()
+    } else {
+        parts.join(",")
+    }
+}
+
+#[cfg(windows)]
+fn variant_to_fw_rule(var: &windows::core::VARIANT) -> Option<INetFwRule> {
+    use windows::core::Interface;
+    unsafe {
+        let raw = var.as_raw();
+        let vt = raw.Anonymous.Anonymous.vt;
+        if vt == VT_DISPATCH.0 {
+            let pdisp = raw.Anonymous.Anonymous.Anonymous.pdispVal;
+            if !pdisp.is_null() {
+                let disp: &IDispatch = std::mem::transmute(&pdisp);
+                return disp.cast::<INetFwRule>().ok();
+            }
+        } else if vt == VT_UNKNOWN.0 {
+            let punk = raw.Anonymous.Anonymous.Anonymous.punkVal;
+            if !punk.is_null() {
+                let unk: &windows::core::IUnknown = std::mem::transmute(&punk);
+                return unk.cast::<INetFwRule>().ok();
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn sort_firewall_rules(mut rules: Vec<FirewallRuleInfo>) -> Vec<FirewallRuleInfo> {
+    rules.sort_by(|a, b| {
+        let a_wiscripts = a.name.contains("WiScripts");
+        let b_wiscripts = b.name.contains("WiScripts");
+        b_wiscripts
+            .cmp(&a_wiscripts)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    rules
+}
+
+#[cfg(windows)]
+fn get_firewall_rules_com() -> Result<Vec<FirewallRuleInfo>, String> {
+    use windows::core::Interface;
+
+    let _com = ComGuard::init()?;
+    let policy: INetFwPolicy2 =
+        unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("CoCreateInstance(NetFwPolicy2) failed: {:?}", e))?;
+    let fw_rules: INetFwRules =
+        unsafe { policy.Rules() }.map_err(|e| format!("INetFwPolicy2::Rules failed: {:?}", e))?;
+
+    let count = unsafe { fw_rules.Count() }.unwrap_or(0).max(0) as usize;
+    let enum_unk = unsafe { fw_rules._NewEnum() }
+        .map_err(|e| format!("INetFwRules::_NewEnum failed: {:?}", e))?;
+    let enum_var: IEnumVARIANT = enum_unk
+        .cast()
+        .map_err(|e| format!("QueryInterface(IEnumVARIANT) failed: {:?}", e))?;
+
+    let mut rules = Vec::with_capacity(count);
+    let mut batch: [windows::core::VARIANT; 64] =
+        std::array::from_fn(|_| windows::core::VARIANT::new());
+
+    loop {
+        let mut fetched: u32 = 0;
+        let hr = unsafe { enum_var.Next(&mut batch, &mut fetched) };
+        if fetched == 0 {
+            if hr.is_err() {
+                return Err(format!("IEnumVARIANT::Next failed: 0x{:08X}", hr.0 as u32));
+            }
+            break;
+        }
+
+        for slot in batch.iter_mut().take(fetched as usize) {
+            let var = std::mem::take(slot);
+            if let Some(rule) = variant_to_fw_rule(&var) {
+                unsafe {
+                    let name = rule.Name().map(|b| b.to_string()).unwrap_or_default();
+                    if !name.is_empty() {
+                        let direction = match rule.Direction() {
+                            Ok(d) if d == NET_FW_RULE_DIR_OUT => "Outbound".to_string(),
+                            _ => "Inbound".to_string(),
+                        };
+                        let action = match rule.Action() {
+                            Ok(a) if a == NET_FW_ACTION_BLOCK => "Block".to_string(),
+                            _ => "Allow".to_string(),
+                        };
+                        let program = rule
+                            .ApplicationName()
+                            .map(|b| b.to_string())
+                            .unwrap_or_default();
+                        let enabled = rule.Enabled().map(|v| v == VARIANT_TRUE).unwrap_or(false);
+                        let profile = rule
+                            .Profiles()
+                            .map(format_fw_profiles)
+                            .unwrap_or_else(|_| "All".to_string());
+
+                        rules.push(FirewallRuleInfo {
+                            name,
+                            direction,
+                            action,
+                            program,
+                            enabled,
+                            profile,
+                        });
+                    }
+                }
+            }
+        }
+
+        if hr.0 == 1 {
+            break;
+        }
+    }
+
+    Ok(sort_firewall_rules(rules))
+}
+
+#[cfg(windows)]
+fn get_firewall_rules_netsh() -> Result<Vec<FirewallRuleInfo>, AppError> {
+    let output = Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["advfirewall", "firewall", "show", "rule", "name=all"])
+        .output()
+        .map_err(|e| AppError::System(format!("Failed to execute netsh: {}", e)))?;
+
+    if !output.status.success() {
+        let err_msg = crate::runner::decode_bytes(&output.stderr);
+        let out_msg = crate::runner::decode_bytes(&output.stdout);
+        return Err(AppError::Execution(format!(
+            "netsh advfirewall show rule failed (exit {:?}): {} {}",
+            output.status.code(),
+            err_msg.trim(),
+            out_msg.trim()
+        )));
+    }
+
+    let text = crate::runner::decode_bytes(&output.stdout);
+
+    let mut rules = Vec::new();
+    let mut current_name = String::new();
+    let mut current_dir = String::new();
+    let mut current_action = String::new();
+    let mut current_program = String::new();
+    let mut current_enabled = false;
+    let mut current_profile = String::new();
+
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with("---") {
+            if !current_name.is_empty() {
+                rules.push(FirewallRuleInfo {
+                    name: current_name.clone(),
+                    direction: if current_dir.is_empty() { "Inbound".to_string() } else { current_dir.clone() },
+                    action: if current_action.is_empty() { "Allow".to_string() } else { current_action.clone() },
+                    program: current_program.clone(),
+                    enabled: current_enabled,
+                    profile: if current_profile.is_empty() { "All".to_string() } else { current_profile.clone() },
+                });
+                current_name.clear();
+                current_dir.clear();
+                current_action.clear();
+                current_program.clear();
+                current_enabled = false;
+                current_profile.clear();
+            }
+            continue;
+        }
+
+        if line.starts_with("Rule Name:") || line.starts_with("Имя правила:") {
+            if !current_name.is_empty() {
+                rules.push(FirewallRuleInfo {
+                    name: current_name.clone(),
+                    direction: if current_dir.is_empty() { "Inbound".to_string() } else { current_dir.clone() },
+                    action: if current_action.is_empty() { "Allow".to_string() } else { current_action.clone() },
+                    program: current_program.clone(),
+                    enabled: current_enabled,
+                    profile: if current_profile.is_empty() { "All".to_string() } else { current_profile.clone() },
+                });
+                current_name.clear();
+            }
+            let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
+            current_name = val.to_string();
+        } else if line.starts_with("Direction:") || line.starts_with("Направление:") {
+            let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
+            current_dir = if val.eq_ignore_ascii_case("In") || val.contains("Вход") {
+                "Inbound".to_string()
+            } else {
+                "Outbound".to_string()
+            };
+        } else if line.starts_with("Action:") || line.starts_with("Действие:") {
+            let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
+            current_action = if val.eq_ignore_ascii_case("Block") || val.contains("Блокировать") {
+                "Block".to_string()
+            } else {
+                "Allow".to_string()
+            };
+        } else if line.starts_with("Program:") || line.starts_with("Программа:") {
+            let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
+            current_program = val.to_string();
+        } else if line.starts_with("Enabled:") || line.starts_with("Включено:") {
+            let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
+            current_enabled = val.eq_ignore_ascii_case("Yes") || val.contains("Да");
+        } else if line.starts_with("Profiles:") || line.starts_with("Профили:") {
+            let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
+            current_profile = val.to_string();
+        }
+    }
+
+    if !current_name.is_empty() {
+        rules.push(FirewallRuleInfo {
+            name: current_name,
+            direction: if current_dir.is_empty() { "Inbound".to_string() } else { current_dir },
+            action: if current_action.is_empty() { "Allow".to_string() } else { current_action },
+            program: current_program,
+            enabled: current_enabled,
+            profile: if current_profile.is_empty() { "All".to_string() } else { current_profile },
+        });
+    }
+
+    Ok(sort_firewall_rules(rules))
+}
+
 #[tauri::command]
-pub fn get_firewall_rules() -> Result<Vec<FirewallRuleInfo>, AppError> {
+pub async fn get_firewall_rules() -> Result<Vec<FirewallRuleInfo>, AppError> {
+    tauri::async_runtime::spawn_blocking(get_firewall_rules_blocking)
+        .await
+        .map_err(|e| AppError::Execution(format!("Join error in get_firewall_rules: {}", e)))?
+}
+
+pub fn get_firewall_rules_blocking() -> Result<Vec<FirewallRuleInfo>, AppError> {
     #[cfg(windows)]
     {
-        let output = Command::new("netsh")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["advfirewall", "firewall", "show", "rule", "name=all"])
-            .output()
-            .map_err(|e| AppError::System(format!("Failed to execute netsh: {}", e)))?;
-
-        if !output.status.success() {
-            let err_msg = crate::runner::decode_bytes(&output.stderr);
-            let out_msg = crate::runner::decode_bytes(&output.stdout);
-            return Err(AppError::Execution(format!(
-                "netsh advfirewall show rule failed (exit {:?}): {} {}",
-                output.status.code(),
-                err_msg.trim(),
-                out_msg.trim()
-            )));
-        }
-
-        let text = crate::runner::decode_bytes(&output.stdout);
-
-        let mut rules = Vec::new();
-        let mut current_name = String::new();
-        let mut current_dir = String::new();
-        let mut current_action = String::new();
-        let mut current_program = String::new();
-        let mut current_enabled = false;
-        let mut current_profile = String::new();
-
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with("---") {
-                if !current_name.is_empty() {
-                    rules.push(FirewallRuleInfo {
-                        name: current_name.clone(),
-                        direction: if current_dir.is_empty() { "Inbound".to_string() } else { current_dir.clone() },
-                        action: if current_action.is_empty() { "Allow".to_string() } else { current_action.clone() },
-                        program: current_program.clone(),
-                        enabled: current_enabled,
-                        profile: if current_profile.is_empty() { "All".to_string() } else { current_profile.clone() },
-                    });
-                    current_name.clear();
-                    current_dir.clear();
-                    current_action.clear();
-                    current_program.clear();
-                    current_enabled = false;
-                    current_profile.clear();
-                }
-                continue;
-            }
-
-            if line.starts_with("Rule Name:") || line.starts_with("Имя правила:") {
-                if !current_name.is_empty() {
-                    rules.push(FirewallRuleInfo {
-                        name: current_name.clone(),
-                        direction: if current_dir.is_empty() { "Inbound".to_string() } else { current_dir.clone() },
-                        action: if current_action.is_empty() { "Allow".to_string() } else { current_action.clone() },
-                        program: current_program.clone(),
-                        enabled: current_enabled,
-                        profile: if current_profile.is_empty() { "All".to_string() } else { current_profile.clone() },
-                    });
-                    current_name.clear();
-                }
-                let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
-                current_name = val.to_string();
-            } else if line.starts_with("Direction:") || line.starts_with("Направление:") {
-                let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
-                current_dir = if val.eq_ignore_ascii_case("In") || val.contains("Вход") {
-                    "Inbound".to_string()
-                } else {
-                    "Outbound".to_string()
-                };
-            } else if line.starts_with("Action:") || line.starts_with("Действие:") {
-                let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
-                current_action = if val.eq_ignore_ascii_case("Block") || val.contains("Блокировать") {
-                    "Block".to_string()
-                } else {
-                    "Allow".to_string()
-                };
-            } else if line.starts_with("Program:") || line.starts_with("Программа:") {
-                let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
-                current_program = val.to_string();
-            } else if line.starts_with("Enabled:") || line.starts_with("Включено:") {
-                let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
-                current_enabled = val.eq_ignore_ascii_case("Yes") || val.contains("Да");
-            } else if line.starts_with("Profiles:") || line.starts_with("Профили:") {
-                let val = line.split_once(':').map(|x| x.1.trim()).unwrap_or("");
-                current_profile = val.to_string();
+        match get_firewall_rules_com() {
+            Ok(rules) => Ok(rules),
+            Err(err) => {
+                log::warn!("[NetworkShield] COM INetFwPolicy2 failed ({}), falling back to netsh", err);
+                get_firewall_rules_netsh()
             }
         }
-
-        if !current_name.is_empty() {
-            rules.push(FirewallRuleInfo {
-                name: current_name,
-                direction: if current_dir.is_empty() { "Inbound".to_string() } else { current_dir },
-                action: if current_action.is_empty() { "Allow".to_string() } else { current_action },
-                program: current_program,
-                enabled: current_enabled,
-                profile: if current_profile.is_empty() { "All".to_string() } else { current_profile },
-            });
-        }
-
-        // Filter and prioritize WiScripts rules or blocked rules
-        let mut sorted_rules = rules;
-        sorted_rules.sort_by(|a, b| {
-            let a_wiscripts = a.name.contains("WiScripts");
-            let b_wiscripts = b.name.contains("WiScripts");
-            b_wiscripts.cmp(&a_wiscripts).then_with(|| a.name.cmp(&b.name))
-        });
-
-        Ok(sorted_rules)
     }
     #[cfg(not(windows))]
     {
@@ -605,8 +871,141 @@ pub fn validate_firewall_rule_name(rule_name: &str) -> Result<String, AppError> 
     Ok(trimmed.to_string())
 }
 
+#[cfg(windows)]
+fn add_block_rule_com(
+    rules: &INetFwRules,
+    name: &str,
+    direction: NET_FW_RULE_DIRECTION,
+    program_path: &str,
+) -> windows::core::Result<()> {
+    use windows::core::BSTR;
+    unsafe {
+        let rule: INetFwRule = CoCreateInstance(&NetFwRule, None, CLSCTX_INPROC_SERVER)?;
+        rule.SetName(&BSTR::from(name))?;
+        rule.SetDirection(direction)?;
+        rule.SetAction(NET_FW_ACTION_BLOCK)?;
+        rule.SetApplicationName(&BSTR::from(program_path))?;
+        rule.SetProfiles(NET_FW_PROFILE2_ALL.0)?;
+        rule.SetEnabled(VARIANT_TRUE)?;
+        rules.Add(&rule)
+    }
+}
+
+#[cfg(windows)]
+fn block_process_firewall_com(
+    trimmed_path: &str,
+    sanitized_name: &str,
+) -> Result<FirewallActionResult, String> {
+    let _com = ComGuard::init()?;
+    let policy: INetFwPolicy2 =
+        unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("CoCreateInstance(NetFwPolicy2) failed: {:?}", e))?;
+    let rules: INetFwRules =
+        unsafe { policy.Rules() }.map_err(|e| format!("INetFwPolicy2::Rules failed: {:?}", e))?;
+
+    let in_name = format!("{}_In", sanitized_name);
+    let out_name = format!("{}_Out", sanitized_name);
+
+    let in_res = add_block_rule_com(&rules, &in_name, NET_FW_RULE_DIR_IN, trimmed_path);
+    let out_res = add_block_rule_com(&rules, &out_name, NET_FW_RULE_DIR_OUT, trimmed_path);
+
+    match (in_res, out_res) {
+        (Ok(()), Ok(())) => Ok(FirewallActionResult {
+            success: true,
+            rule_name: sanitized_name.to_string(),
+            message: format!("Firewall block rules successfully added for '{}'", trimmed_path),
+        }),
+        (r_in, r_out) => {
+            const E_ACCESSDENIED_HR: i32 = 0x80070005u32 as i32;
+            let in_denied = matches!(&r_in, Err(e) if e.code().0 == E_ACCESSDENIED_HR);
+            let out_denied = matches!(&r_out, Err(e) if e.code().0 == E_ACCESSDENIED_HR);
+            if in_denied || out_denied {
+                Ok(FirewallActionResult {
+                    success: false,
+                    rule_name: sanitized_name.to_string(),
+                    message: format!(
+                        "Failed to add firewall rule: Access denied (Administrator privileges required). {:?} {:?}",
+                        r_in.err(),
+                        r_out.err()
+                    ),
+                })
+            } else {
+                Err(format!("COM INetFwRules::Add failed: {:?} {:?}", r_in.err(), r_out.err()))
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn block_process_firewall_netsh(
+    trimmed_path: &str,
+    sanitized_name: String,
+) -> Result<FirewallActionResult, AppError> {
+    // 1. Inbound rule
+    let in_name = format!("{}_In", sanitized_name);
+    let in_output = Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "advfirewall", "firewall", "add", "rule",
+            &format!("name={}", in_name),
+            "dir=in",
+            "action=block",
+            &format!("program={}", trimmed_path),
+            "enable=yes",
+        ])
+        .output()
+        .map_err(|e| AppError::System(format!("Failed to execute netsh for inbound rule: {}", e)))?;
+
+    // 2. Outbound rule
+    let out_name = format!("{}_Out", sanitized_name);
+    let out_output = Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "advfirewall", "firewall", "add", "rule",
+            &format!("name={}", out_name),
+            "dir=out",
+            "action=block",
+            &format!("program={}", trimmed_path),
+            "enable=yes",
+        ])
+        .output()
+        .map_err(|e| AppError::System(format!("Failed to execute netsh for outbound rule: {}", e)))?;
+
+    let success = in_output.status.success() && out_output.status.success();
+    let message = if success {
+        format!("Firewall block rules successfully added for '{}'", trimmed_path)
+    } else {
+        let err_in = crate::runner::decode_bytes(&in_output.stderr);
+        let err_out = crate::runner::decode_bytes(&out_output.stderr);
+        let out_in = crate::runner::decode_bytes(&in_output.stdout);
+        let out_out = crate::runner::decode_bytes(&out_output.stdout);
+        format!(
+            "Failed to add firewall rule: {} {} {} {}",
+            err_in.trim(),
+            err_out.trim(),
+            out_in.trim(),
+            out_out.trim()
+        )
+    };
+
+    Ok(FirewallActionResult {
+        success,
+        rule_name: sanitized_name,
+        message,
+    })
+}
+
 #[tauri::command]
-pub fn block_process_firewall(
+pub async fn block_process_firewall(
+    process_path: String,
+    rule_name: String,
+) -> Result<FirewallActionResult, AppError> {
+    tauri::async_runtime::spawn_blocking(move || block_process_firewall_blocking(process_path, rule_name))
+        .await
+        .map_err(|e| AppError::Execution(format!("Join error in block_process_firewall: {}", e)))?
+}
+
+pub fn block_process_firewall_blocking(
     process_path: String,
     rule_name: String,
 ) -> Result<FirewallActionResult, AppError> {
@@ -629,58 +1028,13 @@ pub fn block_process_firewall(
 
     #[cfg(windows)]
     {
-        // 1. Inbound rule
-        let in_name = format!("{}_In", sanitized_name);
-        let in_output = Command::new("netsh")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "advfirewall", "firewall", "add", "rule",
-                &format!("name={}", in_name),
-                "dir=in",
-                "action=block",
-                &format!("program={}", trimmed_path),
-                "enable=yes",
-            ])
-            .output()
-            .map_err(|e| AppError::System(format!("Failed to execute netsh for inbound rule: {}", e)))?;
-
-        // 2. Outbound rule
-        let out_name = format!("{}_Out", sanitized_name);
-        let out_output = Command::new("netsh")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "advfirewall", "firewall", "add", "rule",
-                &format!("name={}", out_name),
-                "dir=out",
-                "action=block",
-                &format!("program={}", trimmed_path),
-                "enable=yes",
-            ])
-            .output()
-            .map_err(|e| AppError::System(format!("Failed to execute netsh for outbound rule: {}", e)))?;
-
-        let success = in_output.status.success() && out_output.status.success();
-        let message = if success {
-            format!("Firewall block rules successfully added for '{}'", trimmed_path)
-        } else {
-            let err_in = crate::runner::decode_bytes(&in_output.stderr);
-            let err_out = crate::runner::decode_bytes(&out_output.stderr);
-            let out_in = crate::runner::decode_bytes(&in_output.stdout);
-            let out_out = crate::runner::decode_bytes(&out_output.stdout);
-            format!(
-                "Failed to add firewall rule: {} {} {} {}",
-                err_in.trim(),
-                err_out.trim(),
-                out_in.trim(),
-                out_out.trim()
-            )
-        };
-
-        Ok(FirewallActionResult {
-            success,
-            rule_name: sanitized_name,
-            message,
-        })
+        match block_process_firewall_com(trimmed_path, &sanitized_name) {
+            Ok(res) => Ok(res),
+            Err(err) => {
+                log::warn!("[NetworkShield] COM block_process_firewall failed ({}), falling back to netsh", err);
+                block_process_firewall_netsh(trimmed_path, sanitized_name)
+            }
+        }
     }
     #[cfg(not(windows))]
     {
@@ -692,55 +1046,135 @@ pub fn block_process_firewall(
     }
 }
 
+#[cfg(windows)]
+fn unblock_process_firewall_com(valid_name: &str) -> Result<FirewallActionResult, String> {
+    use windows::core::BSTR;
+
+    let _com = ComGuard::init()?;
+    let policy: INetFwPolicy2 =
+        unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER) }
+            .map_err(|e| format!("CoCreateInstance(NetFwPolicy2) failed: {:?}", e))?;
+    let rules: INetFwRules =
+        unsafe { policy.Rules() }.map_err(|e| format!("INetFwPolicy2::Rules failed: {:?}", e))?;
+
+    let in_name = format!("{}_In", valid_name);
+    let out_name = format!("{}_Out", valid_name);
+    let candidates = [valid_name, in_name.as_str(), out_name.as_str()];
+
+    let mut deleted_any = false;
+    let mut access_denied = false;
+    let mut other_err: Option<String> = None;
+
+    const E_ACCESSDENIED_HR: i32 = 0x80070005u32 as i32;
+
+    for target in candidates {
+        let bstr = BSTR::from(target);
+        if unsafe { rules.Item(&bstr) }.is_ok() {
+            match unsafe { rules.Remove(&bstr) } {
+                Ok(()) => deleted_any = true,
+                Err(e) if e.code().0 == E_ACCESSDENIED_HR => access_denied = true,
+                Err(e) => other_err = Some(format!("{:?}", e)),
+            }
+        }
+    }
+
+    if deleted_any {
+        Ok(FirewallActionResult {
+            success: true,
+            rule_name: valid_name.to_string(),
+            message: format!("Firewall rules for '{}' deleted successfully", valid_name),
+        })
+    } else if access_denied {
+        Ok(FirewallActionResult {
+            success: false,
+            rule_name: valid_name.to_string(),
+            message: format!(
+                "Failed to delete firewall rule '{}': Access denied (Administrator privileges required)",
+                valid_name
+            ),
+        })
+    } else if let Some(err) = other_err {
+        Err(format!("COM INetFwRules::Remove failed: {}", err))
+    } else {
+        Ok(FirewallActionResult {
+            success: false,
+            rule_name: valid_name.to_string(),
+            message: format!(
+                "Failed to delete firewall rule '{}': No rules match the specified criteria.",
+                valid_name
+            ),
+        })
+    }
+}
+
+#[cfg(windows)]
+fn unblock_process_firewall_netsh(valid_name: String) -> Result<FirewallActionResult, AppError> {
+    // Try deleting base name, _In suffix, and _Out suffix
+    let in_name = format!("{}_In", valid_name);
+    let out_name = format!("{}_Out", valid_name);
+
+    let res_base = Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", valid_name)])
+        .output()
+        .map_err(|e| AppError::System(format!("Failed to execute netsh delete (base): {}", e)))?;
+
+    let res_in = Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", in_name)])
+        .output()
+        .map_err(|e| AppError::System(format!("Failed to execute netsh delete (in): {}", e)))?;
+
+    let res_out = Command::new("netsh")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", out_name)])
+        .output()
+        .map_err(|e| AppError::System(format!("Failed to execute netsh delete (out): {}", e)))?;
+
+    let success = res_base.status.success() || res_in.status.success() || res_out.status.success();
+    let message = if success {
+        format!("Firewall rules for '{}' deleted successfully", valid_name)
+    } else {
+        let err_base = crate::runner::decode_bytes(&res_base.stderr);
+        let out_base = crate::runner::decode_bytes(&res_base.stdout);
+        format!(
+            "Failed to delete firewall rule '{}': {} {}",
+            valid_name,
+            err_base.trim(),
+            out_base.trim()
+        )
+    };
+
+    Ok(FirewallActionResult {
+        success,
+        rule_name: valid_name,
+        message,
+    })
+}
+
 #[tauri::command]
-pub fn unblock_process_firewall(
+pub async fn unblock_process_firewall(
+    rule_name: String,
+) -> Result<FirewallActionResult, AppError> {
+    tauri::async_runtime::spawn_blocking(move || unblock_process_firewall_blocking(rule_name))
+        .await
+        .map_err(|e| AppError::Execution(format!("Join error in unblock_process_firewall: {}", e)))?
+}
+
+pub fn unblock_process_firewall_blocking(
     rule_name: String,
 ) -> Result<FirewallActionResult, AppError> {
     let valid_name = validate_firewall_rule_name(&rule_name)?;
 
     #[cfg(windows)]
     {
-        // Try deleting base name, _In suffix, and _Out suffix
-        let in_name = format!("{}_In", valid_name);
-        let out_name = format!("{}_Out", valid_name);
-
-        let res_base = Command::new("netsh")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", valid_name)])
-            .output()
-            .map_err(|e| AppError::System(format!("Failed to execute netsh delete (base): {}", e)))?;
-
-        let res_in = Command::new("netsh")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", in_name)])
-            .output()
-            .map_err(|e| AppError::System(format!("Failed to execute netsh delete (in): {}", e)))?;
-
-        let res_out = Command::new("netsh")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args(["advfirewall", "firewall", "delete", "rule", &format!("name={}", out_name)])
-            .output()
-            .map_err(|e| AppError::System(format!("Failed to execute netsh delete (out): {}", e)))?;
-
-        let success = res_base.status.success() || res_in.status.success() || res_out.status.success();
-        let message = if success {
-            format!("Firewall rules for '{}' deleted successfully", valid_name)
-        } else {
-            let err_base = crate::runner::decode_bytes(&res_base.stderr);
-            let out_base = crate::runner::decode_bytes(&res_base.stdout);
-            format!(
-                "Failed to delete firewall rule '{}': {} {}",
-                valid_name,
-                err_base.trim(),
-                out_base.trim()
-            )
-        };
-
-        Ok(FirewallActionResult {
-            success,
-            rule_name: valid_name,
-            message,
-        })
+        match unblock_process_firewall_com(&valid_name) {
+            Ok(res) => Ok(res),
+            Err(err) => {
+                log::warn!("[NetworkShield] COM unblock_process_firewall failed ({}), falling back to netsh", err);
+                unblock_process_firewall_netsh(valid_name)
+            }
+        }
     }
     #[cfg(not(windows))]
     {
@@ -839,8 +1273,9 @@ mod tests {
         assert!(validate_firewall_rule_name("WiScripts Block: \"evil\"").is_err());
         assert!(validate_firewall_rule_name("WiScripts Block: a\nb").is_err());
         assert!(validate_firewall_rule_name("WiScripts Block: a=b").is_err());
-        assert!(unblock_process_firewall("all".to_string()).is_err());
-        assert!(unblock_process_firewall("OtherRule".to_string()).is_err());
+        assert!(unblock_process_firewall_blocking("all".to_string()).is_err());
+        assert!(unblock_process_firewall_blocking("OtherRule".to_string()).is_err());
+        assert!(block_process_firewall_blocking("".to_string(), "WiScripts_Test".to_string()).is_err());
 
         assert_eq!(
             validate_firewall_rule_name("WiScripts Block: app.exe").unwrap(),
@@ -868,5 +1303,40 @@ mod tests {
         let tiny = vec![10u8, 0, 0, 0];
         let rows_tiny = parse_mib_table_rows::<MIB_UDPROW_OWNER_PID>(&tiny, 8);
         assert!(rows_tiny.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_format_fw_profiles() {
+        assert_eq!(format_fw_profiles(NET_FW_PROFILE2_ALL.0), "All");
+        assert_eq!(
+            format_fw_profiles(
+                NET_FW_PROFILE2_DOMAIN.0 | NET_FW_PROFILE2_PRIVATE.0 | NET_FW_PROFILE2_PUBLIC.0
+            ),
+            "All"
+        );
+        assert_eq!(
+            format_fw_profiles(NET_FW_PROFILE2_PRIVATE.0 | NET_FW_PROFILE2_PUBLIC.0),
+            "Private,Public"
+        );
+        assert_eq!(format_fw_profiles(NET_FW_PROFILE2_DOMAIN.0), "Domain");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_native_toolhelp_process_map_and_com_guard() {
+        let map = get_process_info_map();
+        assert!(!map.is_empty());
+        let g = ComGuard::init();
+        assert!(g.is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_blocking_connections_and_firewall_rules_com_smoke() {
+        let conns = get_active_network_connections_blocking().expect("connections should succeed");
+        assert!(!conns.is_empty());
+        let rules = get_firewall_rules_blocking().expect("firewall rules via COM should succeed");
+        assert!(!rules.is_empty());
     }
 }

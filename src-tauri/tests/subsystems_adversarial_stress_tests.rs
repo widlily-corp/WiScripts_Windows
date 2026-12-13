@@ -1,9 +1,9 @@
 use std::thread;
 use wiscripts_windows_lib::{
-    gaming::{calculate_latency_status, get_game_boost_status, get_latency_metrics, set_timer_resolution, toggle_game_boost},
-    hardware_health::{get_battery_health_analytics, parse_nvme_health_log, parse_powercfg_list, set_active_power_scheme},
-    memory::{configure_ram_auto_trimmer, get_memory_breakdown, get_ram_auto_trimmer_config, purge_standby_memory, purge_working_sets, AutoTrimmerConfig, StandbyPurgeMode},
-    network_shield::{block_process_firewall, decode_port, get_active_network_connections, tcp_state_to_string, unblock_process_firewall},
+    gaming::{calculate_latency_status, get_game_boost_status, get_latency_metrics_blocking, set_timer_resolution, toggle_game_boost_blocking},
+    hardware_health::{get_battery_health_analytics_blocking, parse_nvme_health_log, parse_powercfg_list, set_active_power_scheme_blocking},
+    memory::{configure_ram_auto_trimmer, get_memory_breakdown_blocking, get_ram_auto_trimmer_config, purge_standby_memory_blocking, purge_working_sets_blocking, AutoTrimmerConfig, StandbyPurgeMode},
+    network_shield::{block_process_firewall_blocking, decode_port, get_active_network_connections_blocking, tcp_state_to_string, unblock_process_firewall_blocking},
 };
 
 // =========================================================================
@@ -51,14 +51,14 @@ fn test_gaming_timer_resolution_clamping() {
 #[test]
 fn test_gaming_toggle_boost_invalid_pids_and_rapid_cycles() {
     // Non-existent PID
-    let boost_res = toggle_game_boost(Some(999_999), true);
+    let boost_res = toggle_game_boost_blocking(Some(999_999), true);
     assert!(boost_res.is_ok(), "Non-existent PID should not cause kernel panic");
 
     let status = get_game_boost_status().expect("Status should query cleanly");
     assert!(status.enabled);
 
     // Disable boost
-    let disable_res = toggle_game_boost(None, false);
+    let disable_res = toggle_game_boost_blocking(None, false);
     assert!(disable_res.is_ok());
     let status_after = get_game_boost_status().expect("Status query");
     assert!(!status_after.enabled);
@@ -66,11 +66,11 @@ fn test_gaming_toggle_boost_invalid_pids_and_rapid_cycles() {
     // Rapid toggle cycles (stress test state machine)
     for i in 0..20 {
         let enable = i % 2 == 0;
-        let toggle = toggle_game_boost(Some(0), enable);
+        let toggle = toggle_game_boost_blocking(Some(0), enable);
         assert!(toggle.is_ok(), "Cycle {} toggle failed", i);
     }
     // Clean reset
-    let _ = toggle_game_boost(None, false);
+    let _ = toggle_game_boost_blocking(None, false);
 }
 
 #[test]
@@ -79,7 +79,7 @@ fn test_gaming_latency_metrics_concurrency_stress() {
     for _ in 0..8 {
         let handle = thread::spawn(|| {
             for _ in 0..10 {
-                let metrics = get_latency_metrics().expect("Latency metrics query should succeed");
+                let metrics = get_latency_metrics_blocking().expect("Latency metrics query should succeed");
                 assert!(metrics.current_latency_us >= 0.0);
                 assert!(metrics.average_latency_us >= 0.0);
                 assert!(metrics.max_latency_us >= metrics.current_latency_us.min(metrics.max_latency_us));
@@ -100,7 +100,7 @@ fn test_gaming_latency_metrics_concurrency_stress() {
 
 #[test]
 fn test_memory_breakdown_invariants() {
-    let mem = get_memory_breakdown().expect("Memory breakdown query failed");
+    let mem = get_memory_breakdown_blocking().expect("Memory breakdown query failed");
     assert!(mem.total_physical_bytes > 0, "Total RAM must be positive");
     assert!(mem.available_bytes <= mem.total_physical_bytes, "Available <= Total");
     assert!(mem.used_bytes <= mem.total_physical_bytes, "Used <= Total");
@@ -110,10 +110,10 @@ fn test_memory_breakdown_invariants() {
 
 #[test]
 fn test_memory_standby_purge_graceful_modes() {
-    let res_all = purge_standby_memory(StandbyPurgeMode::All);
+    let res_all = purge_standby_memory_blocking(StandbyPurgeMode::All);
     assert!(res_all.is_ok(), "Standby purge All should return Ok result");
 
-    let res_low = purge_standby_memory(StandbyPurgeMode::LowPriorityOnly);
+    let res_low = purge_standby_memory_blocking(StandbyPurgeMode::LowPriorityOnly);
     assert!(res_low.is_ok(), "Standby purge LowPriorityOnly should return Ok result");
 }
 
@@ -121,7 +121,7 @@ fn test_memory_standby_purge_graceful_modes() {
 fn test_memory_working_set_purge_with_exclusions() {
     // Exclude invalid/nonexistent and critical PIDs
     let excluded = vec![0, 4, 123456, 999999];
-    let res = purge_working_sets(excluded);
+    let res = purge_working_sets_blocking(excluded);
     assert!(res.is_ok(), "Working set purge with exclusions must succeed");
     let result = res.unwrap();
     assert!(!result.message.is_empty());
@@ -226,7 +226,7 @@ fn test_network_tcp_state_exhaustive_mapping() {
 
 #[test]
 fn test_network_active_connections_query_stability() {
-    let conns = get_active_network_connections().expect("Query active connections failed");
+    let conns = get_active_network_connections_blocking().expect("Query active connections failed");
     for conn in &conns {
         assert!(!conn.protocol.is_empty(), "Protocol must be non-empty");
         assert!(!conn.local_address.is_empty(), "Local address must be non-empty");
@@ -238,19 +238,19 @@ fn test_network_active_connections_query_stability() {
 #[test]
 fn test_network_firewall_rule_input_validation() {
     // Empty path rejection
-    assert!(block_process_firewall("".to_string(), "Test".to_string()).is_err());
-    assert!(block_process_firewall("   ".to_string(), "Test".to_string()).is_err());
-    assert!(unblock_process_firewall("".to_string()).is_err());
-    assert!(unblock_process_firewall("   ".to_string()).is_err());
+    assert!(block_process_firewall_blocking("".to_string(), "Test".to_string()).is_err());
+    assert!(block_process_firewall_blocking("   ".to_string(), "Test".to_string()).is_err());
+    assert!(unblock_process_firewall_blocking("".to_string()).is_err());
+    assert!(unblock_process_firewall_blocking("   ".to_string()).is_err());
 
     // Valid path block/unblock roundtrip
-    let res = block_process_firewall(
+    let res = block_process_firewall_blocking(
         "C:\\Windows\\System32\\calc.exe".to_string(),
         "WiScripts Adversarial Unit Test Block".to_string(),
     );
     assert!(res.is_ok(), "Block action should return result");
 
-    let unblock_res = unblock_process_firewall("WiScripts Adversarial Unit Test Block".to_string());
+    let unblock_res = unblock_process_firewall_blocking("WiScripts Adversarial Unit Test Block".to_string());
     assert!(unblock_res.is_ok(), "Unblock action should return result");
 }
 
@@ -309,7 +309,7 @@ fn test_nvme_health_log_parser_corrupt_and_extreme_buffers() {
 
 #[test]
 fn test_battery_analytics_and_desktop_pc_safety() {
-    let battery = get_battery_health_analytics().expect("Query battery health analytics");
+    let battery = get_battery_health_analytics_blocking().expect("Query battery health analytics");
     assert!(battery.battery_percentage <= 100, "Battery percentage <= 100");
     if !battery.has_battery {
         assert!(battery.power_profile_status.contains("Desktop") || battery.power_profile_status.contains("AC"));
@@ -356,6 +356,6 @@ Power Scheme GUID: e9a42b02-d5df-448d-aa00-03f14749eb61  (Ultimate Performance)
 
 #[test]
 fn test_power_scheme_switch_empty_guid_validation() {
-    assert!(set_active_power_scheme("".to_string()).is_err());
-    assert!(set_active_power_scheme("    ".to_string()).is_err());
+    assert!(set_active_power_scheme_blocking("".to_string()).is_err());
+    assert!(set_active_power_scheme_blocking("    ".to_string()).is_err());
 }

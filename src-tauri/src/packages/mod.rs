@@ -697,13 +697,8 @@ fn simulated_dry_run_uwp_apps() -> Vec<UwpAppInfo> {
 pub fn get_uwp_apps(runner: &dyn CommandRunner) -> Result<Vec<UwpAppInfo>, AppError> {
     log::info!("[PackagesEngine] Querying installed UWP AppX packages");
 
-    if runner.is_dry_run() {
-        log::info!("[PackagesEngine] [DRY-RUN] Returning simulated UWP app listing");
-        return Ok(simulated_dry_run_uwp_apps());
-    }
-
     #[cfg(target_os = "windows")]
-    {
+    if !runner.is_dry_run() {
         let native_apps = enumerate_uwp_apps_from_registry();
         if !native_apps.is_empty() {
             log::info!(
@@ -719,7 +714,7 @@ pub fn get_uwp_apps(runner: &dyn CommandRunner) -> Result<Vec<UwpAppInfo>, AppEr
 
     let output = runner.run_powershell(script).map_err(AppError::Execution)?;
 
-    if output.stdout.contains("[DRY-RUN]") {
+    if runner.is_dry_run() || output.stdout.contains("[DRY-RUN]") {
         log::info!("[PackagesEngine] [DRY-RUN] Returning simulated UWP app listing");
         return Ok(simulated_dry_run_uwp_apps());
     }

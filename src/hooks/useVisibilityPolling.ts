@@ -49,10 +49,11 @@ export function useVisibilityPolling(
     };
 
     const runPoll = async () => {
-      if (disposed || document.hidden || inFlightRef.current) {
-        if (!disposed && !document.hidden && !inFlightRef.current) {
-          scheduleNext();
-        }
+      if (disposed || document.hidden) {
+        return;
+      }
+      if (inFlightRef.current) {
+        scheduleNext();
         return;
       }
       inFlightRef.current = true;

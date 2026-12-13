@@ -3,6 +3,7 @@ import { useAppStore } from './store/useAppStore';
 import { Navigation } from './components/Navigation';
 import { Header } from './components/Header';
 import { ViewSkeleton } from './components/ViewSkeleton';
+import { ExecutionProgressModal } from './components/ExecutionProgressModal';
 import { UpdateBanner } from './components/UpdateBanner';
 import { ToastContainer } from './components/ToastContainer';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -13,9 +14,6 @@ const CommandPalette = lazy(() =>
 );
 const SafetyConfirmationModal = lazy(() =>
   import('./components/SafetyConfirmationModal').then((m) => ({ default: m.SafetyConfirmationModal }))
-);
-const ExecutionProgressModal = lazy(() =>
-  import('./components/ExecutionProgressModal').then((m) => ({ default: m.ExecutionProgressModal }))
 );
 const ReleaseNotesModal = lazy(() =>
   import('./components/ReleaseNotesModal').then((m) => ({ default: m.ReleaseNotesModal }))
@@ -104,7 +102,6 @@ export function App() {
   const checkForUpdates = useAppStore((s) => s.checkForUpdates);
   const isCommandPaletteOpen = useAppStore((s) => s.isCommandPaletteOpen);
   const isSafetyModalOpen = useAppStore((s) => Boolean(s.pendingSafetyModal?.isOpen));
-  const isExecuting = useAppStore((s) => s.isExecuting);
   const isReleaseNotesOpen = useAppStore(
     (s) => s.updateStatus === 'available' && s.updateInfo !== null && !s.bannerDismissed
   );
@@ -248,11 +245,7 @@ export function App() {
           <SafetyConfirmationModal />
         </Suspense>
       )}
-      {isExecuting && (
-        <Suspense fallback={null}>
-          <ExecutionProgressModal />
-        </Suspense>
-      )}
+      <ExecutionProgressModal />
       {isReleaseNotesOpen && (
         <Suspense fallback={null}>
           <ReleaseNotesModal />

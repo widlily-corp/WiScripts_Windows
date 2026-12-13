@@ -9,19 +9,11 @@ import { useAccessibleModal } from './common/useAccessibleModal';
 export function ExecutionProgressModal() {
   const { t } = useTranslation();
   const isExecuting = useAppStore((s) => s.isExecuting);
-  const executionProgress = useAppStore((s) => s.executionProgress);
-  const currentStep = useAppStore((s) => s.currentStep);
-  const totalSteps = useAppStore((s) => s.totalSteps);
   const setCurrentProgress = useAppStore((s) => s.setCurrentProgress);
   const setExecutionProgress = useAppStore((s) => s.setExecutionProgress);
-  const dryRunMode = useAppStore((s) => s.dryRunMode);
-  const logs = useAppStore((s) => s.logs);
   const addLog = useAppStore((s) => s.addLog);
-  const setIsExecuting = useAppStore((s) => s.setIsExecuting);
 
-  const logConsoleRef = useRef<HTMLDivElement>(null);
-
-  // Subscribe to 'task-progress' event from Tauri backend
+  // Subscribe to 'task-progress' event from Tauri backend synchronously (no lazy chunk delay)
   useEffect(() => {
     let unlisten: UnlistenFn | undefined;
     let isMounted = true;
@@ -67,6 +59,23 @@ export function ExecutionProgressModal() {
     };
   }, [isExecuting, setCurrentProgress, setExecutionProgress, addLog, t]);
 
+  if (!isExecuting) return null;
+
+  return <ExecutionProgressModalBody />;
+}
+
+function ExecutionProgressModalBody() {
+  const { t } = useTranslation();
+  const isExecuting = useAppStore((s) => s.isExecuting);
+  const executionProgress = useAppStore((s) => s.executionProgress);
+  const currentStep = useAppStore((s) => s.currentStep);
+  const totalSteps = useAppStore((s) => s.totalSteps);
+  const dryRunMode = useAppStore((s) => s.dryRunMode);
+  const logs = useAppStore((s) => s.logs);
+  const setIsExecuting = useAppStore((s) => s.setIsExecuting);
+
+  const logConsoleRef = useRef<HTMLDivElement>(null);
+
   // Auto-scroll log console on logs update
   useEffect(() => {
     if (logConsoleRef.current) {
@@ -82,8 +91,6 @@ export function ExecutionProgressModal() {
     onClose: () => setIsExecuting(false),
     disabled: !canClose,
   });
-
-  if (!isExecuting) return null;
 
   const progressPercent = Math.min(Math.max(executionProgress, 0), 100);
 

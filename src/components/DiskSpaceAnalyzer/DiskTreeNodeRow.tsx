@@ -43,8 +43,10 @@ export const DiskTreeNodeRow: React.FC<DiskTreeNodeRowProps> = React.memo(({
   const isDirectory = node.isDir || node.isDirectory || (node.children && node.children.length > 0);
   const isProtected = node.isSystemProtected || isSystemProtectedPath(node.path);
 
-  const dynamicRootPct = rootTotalBytes > 0 ? (node.sizeBytes / rootTotalBytes) * 100 : 0;
-  const percentage = node.percentageOfParent !== undefined ? node.percentageOfParent : (node.percentageOfRoot || dynamicRootPct);
+  const dynamicRootPct =
+    rootTotalBytes > 0 ? (node.sizeBytes / rootTotalBytes) * 100 : (node.percentageOfRoot || 0);
+  const percentage =
+    node.percentageOfParent !== undefined ? node.percentageOfParent : dynamicRootPct;
 
   let barColor = 'bg-brand';
   if (percentage > 50) barColor = 'bg-status-danger';

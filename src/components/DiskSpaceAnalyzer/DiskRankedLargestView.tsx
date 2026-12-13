@@ -26,16 +26,6 @@ export const DiskRankedLargestView: React.FC<DiskRankedLargestViewProps> = ({
 }) => {
   const { t } = useTranslation();
 
-  if (!items || items.length === 0) {
-    return (
-      <div className="bg-surface border border-border rounded-[8px] p-12 text-center text-text-muted">
-        {type === 'folders'
-          ? t('diskAnalyzer.noFoldersFound', 'No largest folders recorded.')
-          : t('diskAnalyzer.noFilesFound', 'No largest files recorded.')}
-      </div>
-    );
-  }
-
   const renderRow = useCallback((item: RankedFsItem, idx: number) => {
     const rank = item.rank || idx + 1;
     const isDir = item.isDir || item.isDirectory || type === 'folders';
@@ -165,6 +155,16 @@ export const DiskRankedLargestView: React.FC<DiskRankedLargestViewProps> = ({
       </div>
     );
   }, [type, totalScannedBytes, onNavigate, onOpenInExplorer, onCopyPath, onOpenDeleteModal, t]);
+
+  if (!items || items.length === 0) {
+    return (
+      <div className="bg-surface border border-border rounded-[8px] p-12 text-center text-text-muted">
+        {type === 'folders'
+          ? t('diskAnalyzer.noFoldersFound', 'No largest folders recorded.')
+          : t('diskAnalyzer.noFilesFound', 'No largest files recorded.')}
+      </div>
+    );
+  }
 
   return (
     <div className="bg-surface border border-border rounded-[8px] overflow-hidden shadow-sm">

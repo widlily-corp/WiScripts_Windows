@@ -5689,7 +5689,7 @@ dependencies = [
 
 [[package]]
 name = "wiscripts_windows"
-version = "1.8.1"
+version = "1.8.2"
 dependencies = [
  "blake3",
  "dirs 5.0.1",

@@ -83,6 +83,8 @@ export function parseInstallDate(dateStr?: string | number | null): number {
 export type SortField = 'name' | 'size' | 'publisher' | 'date';
 export type SortOrder = 'asc' | 'desc';
 
+const textCollator = new Intl.Collator();
+
 export function UninstallerView() {
   const { t } = useTranslation();
   const installedApps = useAppStore((s) => s.installedApps);
@@ -114,13 +116,21 @@ export function UninstallerView() {
     return installedApps.filter((app) => app.isGhost).length;
   }, [installedApps]);
 
+  const installTimestampByApp = useMemo(() => {
+    const map = new Map<InstalledApp, number>();
+    for (const app of installedApps) {
+      map.set(app, parseInstallDate(app.installDate));
+    }
+    return map;
+  }, [installedApps]);
+
   const filteredAndSortedApps = useMemo(() => {
-    let result = installedApps.filter((app) => {
+    const q = searchQuery.trim().toLowerCase();
+    const result = installedApps.filter((app) => {
       if (onlyGhostApps && !app.isGhost) return false;
       if (hideSystemApps && app.isSystemComponent) return false;
-      if (!searchQuery.trim()) return true;
+      if (!q) return true;
 
-      const q = searchQuery.toLowerCase();
       const matchName = app.name.toLowerCase().includes(q);
       const matchPublisher = app.publisher?.toLowerCase().includes(q) ?? false;
       const matchVersion = app.version?.toLowerCase().includes(q) ?? false;
@@ -132,23 +142,23 @@ export function UninstallerView() {
     result.sort((a, b) => {
       let cmp = 0;
       if (sortField === 'name') {
-        cmp = a.name.localeCompare(b.name);
+        cmp = textCollator.compare(a.name, b.name);
       } else if (sortField === 'size') {
         const sizeA = a.estimatedSizeKb || 0;
         const sizeB = b.estimatedSizeKb || 0;
         cmp = sizeA - sizeB;
       } else if (sortField === 'publisher') {
-        cmp = (a.publisher || '').localeCompare(b.publisher || '');
+        cmp = textCollator.compare(a.publisher || '', b.publisher || '');
       } else if (sortField === 'date') {
-        const dateA = parseInstallDate(a.installDate);
-        const dateB = parseInstallDate(b.installDate);
+        const dateA = installTimestampByApp.get(a) ?? 0;
+        const dateB = installTimestampByApp.get(b) ?? 0;
         cmp = dateA - dateB;
       }
       return sortOrder === 'asc' ? cmp : -cmp;
     });
 
     return result;
-  }, [installedApps, searchQuery, hideSystemApps, onlyGhostApps, sortField, sortOrder]);
+  }, [installedApps, installTimestampByApp, searchQuery, hideSystemApps, onlyGhostApps, sortField, sortOrder]);
 
   const totalStorageKb = useMemo(() => {
     return filteredAndSortedApps.reduce((acc, app) => acc + (app.estimatedSizeKb || 0), 0);

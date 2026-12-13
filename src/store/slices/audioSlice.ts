@@ -29,7 +29,7 @@ export interface AudioSlice {
   audioLoading: boolean;
   audioError: string | null;
   fetchAudioDevices: () => Promise<AudioDevicesPayload | null>;
-  fetchAppAudioSessions: () => Promise<AppAudioSession[]>;
+  fetchAppAudioSessions: (options?: { silent?: boolean }) => Promise<AppAudioSession[]>;
   setGlobalAudioDevice: (deviceId: string, flow: AudioFlow, dryRun?: boolean) => Promise<ExecutionSummary | null>;
   setAppAudioDevice: (pid: number, deviceId: string, flow: AudioFlow, dryRun?: boolean) => Promise<ExecutionSummary | null>;
   setAppVolume: (pid: number, volume: number, muted: boolean, dryRun?: boolean) => Promise<ExecutionSummary | null>;
@@ -64,21 +64,28 @@ export const createAudioSlice: StateCreator<AppState, [], [], AudioSlice> = (set
     }
   },
 
-  fetchAppAudioSessions: async () => {
-    set({ isAudioLoading: true, audioLoading: true, audioError: null });
-    get().addLog({ level: 'cmd', message: 'Scanning Win32 WASAPI application audio sessions...' });
+  fetchAppAudioSessions: async (options) => {
+    const silent = options?.silent ?? false;
+    if (!silent) {
+      set({ isAudioLoading: true, audioLoading: true, audioError: null });
+      get().addLog({ level: 'cmd', message: 'Scanning Win32 WASAPI application audio sessions...' });
+    }
     try {
       const sessions = await invoke<AppAudioSession[]>('get_app_audio_sessions');
-      set({ appAudioSessions: sessions });
-      get().addLog({ level: 'info', message: `Retrieved ${sessions.length} active application audio sessions.` });
+      set(silent ? { appAudioSessions: sessions, audioError: null } : { appAudioSessions: sessions });
+      if (!silent) {
+        get().addLog({ level: 'info', message: `Retrieved ${sessions.length} active application audio sessions.` });
+      }
       return sessions;
     } catch (err) {
       const errMsg = getErrorMessage(err);
       get().addLog({ level: 'error', message: `Fetch audio sessions IPC failed: ${errMsg}` });
-      set({ appAudioSessions: [], audioError: errMsg });
+      set(silent ? { audioError: errMsg } : { appAudioSessions: [], audioError: errMsg });
       return [];
     } finally {
-      set({ isAudioLoading: false, audioLoading: false });
+      if (!silent) {
+        set({ isAudioLoading: false, audioLoading: false });
+      }
     }
   },
 

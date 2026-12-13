@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store/useAppStore';
 import { AdminElevationBanner } from './AdminElevationBanner';
@@ -109,16 +109,18 @@ export function PackageManagerView() {
     }
   };
 
-  const filteredUwpApps = uwpApps.filter((app) => {
-    if (hideFrameworks && app.isFramework) return false;
-    if (!uwpFilter.trim()) return true;
-    const query = uwpFilter.toLowerCase();
-    return (
-      app.name.toLowerCase().includes(query) ||
-      app.packageFullName.toLowerCase().includes(query) ||
-      app.publisherId.toLowerCase().includes(query)
-    );
-  });
+  const filteredUwpApps = useMemo(() => {
+    const query = uwpFilter.trim().toLowerCase();
+    return uwpApps.filter((app) => {
+      if (hideFrameworks && app.isFramework) return false;
+      if (!query) return true;
+      return (
+        app.name.toLowerCase().includes(query) ||
+        app.packageFullName.toLowerCase().includes(query) ||
+        app.publisherId.toLowerCase().includes(query)
+      );
+    });
+  }, [uwpApps, hideFrameworks, uwpFilter]);
 
   return (
     <div className="p-6 space-y-6">

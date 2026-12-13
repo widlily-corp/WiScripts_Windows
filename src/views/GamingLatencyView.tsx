@@ -11,6 +11,7 @@ import {
   Gamepad2,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { ProcessSelectorModal } from '../components/gaming/ProcessSelectorModal';
 import { ShaderNukerCard } from '../components/gaming/ShaderNukerCard';
 import { SmartDaemonTab } from '../components/gaming/SmartDaemonTab';
@@ -45,14 +46,10 @@ export function GamingLatencyView() {
     fetchDaemonStatus();
   }, [fetchLatencyMetrics, fetchGameBoostStatus, fetchDaemonStatus]);
 
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      fetchLatencyMetrics();
-      fetchDaemonStatus();
-    }, 1500);
-    return () => clearInterval(interval);
-  }, [autoRefresh, fetchLatencyMetrics, fetchDaemonStatus]);
+  useVisibilityPolling(
+    () => Promise.all([fetchLatencyMetrics(), fetchDaemonStatus()]),
+    { enabled: autoRefresh, intervalMs: 1500 }
+  );
 
   const currentTimerMs = latencyMetrics
     ? (latencyMetrics.timerResolution100ns / 10000).toFixed(3)

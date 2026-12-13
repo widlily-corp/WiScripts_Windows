@@ -14,6 +14,7 @@ import {
   Cpu,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { AutoTrimmerConfig } from '../types/smartRam';
 
 export function SmartRamView() {
@@ -46,13 +47,10 @@ export function SmartRamView() {
     }
   }, [autoTrimmerConfig]);
 
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const interval = setInterval(() => {
-      fetchMemoryBreakdown();
-    }, 2000);
-    return () => clearInterval(interval);
-  }, [autoRefresh, fetchMemoryBreakdown]);
+  useVisibilityPolling(() => fetchMemoryBreakdown(), {
+    enabled: autoRefresh,
+    intervalMs: 2000,
+  });
 
   // Memory calculations — never fabricate 16 GB / 16384 MB defaults before real telemetry loads
   const hasMemoryData = Boolean(memoryBreakdown && memoryBreakdown.totalPhysicalBytes > 0);

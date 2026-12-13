@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { ResourceGovernorRule, GovernorStatus, ManagedProcessInfo } from '../types/governor';
 import { useAppStore } from '../store/useAppStore';
+import { useVisibilityPolling } from '../hooks/useVisibilityPolling';
 import { getErrorMessage } from '../utils';
 import { calculateMaskFromCores, getLogicalCoreCount } from './Governor/governorUtils';
 import { GovernorRuleModal } from './Governor/GovernorRuleModal';
@@ -68,10 +69,12 @@ export function GovernorView() {
 
   useEffect(() => {
     fetchGovernorData(false);
-    if (!autoRefresh) return;
-    const interval = setInterval(() => fetchGovernorData(false), 3000);
-    return () => clearInterval(interval);
-  }, [autoRefresh, fetchGovernorData]);
+  }, [fetchGovernorData]);
+
+  useVisibilityPolling(() => fetchGovernorData(false), {
+    enabled: autoRefresh,
+    intervalMs: 3000,
+  });
 
   const handleOpenAddModal = (processName = '') => {
     const existing = processName

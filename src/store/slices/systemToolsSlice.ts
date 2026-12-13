@@ -16,6 +16,24 @@ import {
 import type { AppState } from '../useAppStore';
 import { getErrorMessage } from '../../utils';
 
+function areSensorsEqual(prev: TemperatureSensorInfo[], next: TemperatureSensorInfo[]): boolean {
+  if (prev === next) return true;
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a.id !== b.id ||
+      a.temperatureCelsius !== b.temperatureCelsius ||
+      a.label !== b.label ||
+      a.provider !== b.provider
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export interface SystemToolsSlice {
   classicContextMenuEnabled: boolean;
   isContextMenuLoading: boolean;
@@ -333,10 +351,6 @@ export const createSystemToolsSlice: StateCreator<AppState, [], [], SystemToolsS
       ]);
 
       const items = tempsPayload?.sensorItems || [];
-      if (tempsPayload) {
-        set({ sensorItems: items });
-      }
-
       const { selectedCpuSensorId, selectedGpuSensorId } = get();
       const activeSensors = tempsPayload ? items : get().sensorItems;
 
@@ -379,7 +393,22 @@ export const createSystemToolsSlice: StateCreator<AppState, [], [], SystemToolsS
         gpuThermalStatus: getThermalStatus(effectiveGpuTemp),
       };
 
-      get().pushMetricSnapshot(snapshot);
+      set((state) => {
+        const nextHistory = [...state.metricsHistory, snapshot].slice(-30);
+        if (tempsPayload && !areSensorsEqual(state.sensorItems, items)) {
+          return {
+            sensorItems: items,
+            currentMetrics: snapshot,
+            metricsError: null,
+            metricsHistory: nextHistory,
+          };
+        }
+        return {
+          currentMetrics: snapshot,
+          metricsError: null,
+          metricsHistory: nextHistory,
+        };
+      });
       return snapshot;
     } catch (e) {
       const errMsg = getErrorMessage(e);

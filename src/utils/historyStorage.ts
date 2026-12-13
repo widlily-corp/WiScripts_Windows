@@ -5,6 +5,7 @@ const DB_VERSION = 1;
 const STORE_NAME = 'executionHistory';
 const RECORD_KEY = 'records';
 const LEGACY_LOCAL_STORAGE_KEY = 'wiscripts-app-store';
+const LEGACY_MIGRATED_FLAG_KEY = 'wiscripts-history-migrated';
 
 function openHistoryDatabase(): Promise<IDBDatabase | null> {
   if (typeof window === 'undefined' || typeof window.indexedDB === 'undefined') {
@@ -36,15 +37,23 @@ function popLegacyLocalStorageHistory(): ScriptExecutionRecord[] {
     return [];
   }
   try {
+    if (window.localStorage.getItem(LEGACY_MIGRATED_FLAG_KEY) === '1') {
+      return [];
+    }
     const raw = window.localStorage.getItem(LEGACY_LOCAL_STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw) {
+      window.localStorage.setItem(LEGACY_MIGRATED_FLAG_KEY, '1');
+      return [];
+    }
     const parsed = JSON.parse(raw) as { state?: { executionHistory?: unknown } };
     const legacy = parsed?.state?.executionHistory;
     if (!Array.isArray(legacy) || legacy.length === 0) {
+      window.localStorage.setItem(LEGACY_MIGRATED_FLAG_KEY, '1');
       return [];
     }
     delete parsed.state!.executionHistory;
     window.localStorage.setItem(LEGACY_LOCAL_STORAGE_KEY, JSON.stringify(parsed));
+    window.localStorage.setItem(LEGACY_MIGRATED_FLAG_KEY, '1');
     return legacy as ScriptExecutionRecord[];
   } catch {
     return [];

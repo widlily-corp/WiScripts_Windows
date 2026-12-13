@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, Suspense, lazy } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Terminal,
@@ -26,13 +26,22 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { AdminElevationBanner } from './AdminElevationBanner';
-import { ScriptDetailsModal } from './ScriptDetailsModal';
-import { ScriptRunnerModal } from './ScriptRunnerModal';
-import { ScriptExecutionHistoryView } from './ScriptExecutionHistoryView';
-import { ImpactSimulatorModal } from './ImpactSimulatorModal';
 import { OutputTerminalPanel } from './ScriptRunner/OutputTerminalPanel';
 import { ScriptLibraryFilters } from './ScriptRunner/ScriptLibraryFilters';
 import type { ScriptCategory, ScriptRiskLevel } from '../types';
+
+const ScriptDetailsModal = lazy(() =>
+  import('./ScriptDetailsModal').then((m) => ({ default: m.ScriptDetailsModal }))
+);
+const ScriptRunnerModal = lazy(() =>
+  import('./ScriptRunnerModal').then((m) => ({ default: m.ScriptRunnerModal }))
+);
+const ScriptExecutionHistoryView = lazy(() =>
+  import('./ScriptExecutionHistoryView').then((m) => ({ default: m.ScriptExecutionHistoryView }))
+);
+const ImpactSimulatorModal = lazy(() =>
+  import('./ImpactSimulatorModal').then((m) => ({ default: m.ImpactSimulatorModal }))
+);
 
 const MAX_SCRIPT_FILE_SIZE_BYTES = 2 * 1024 * 1024;
 
@@ -48,7 +57,6 @@ export function ScriptRunnerView() {
   const scriptContent = useAppStore((s) => s.scriptContent);
   const scriptType = useAppStore((s) => s.scriptType);
   const uploadedFileName = useAppStore((s) => s.uploadedFileName);
-  const outputLogs = useAppStore((s) => s.outputLogs);
   const isExecutingScript = useAppStore((s) => s.isExecutingScript);
   const isCancellingScript = useAppStore((s) => s.isCancellingScript);
   const executionStartTime = useAppStore((s) => s.executionStartTime);
@@ -207,7 +215,15 @@ export function ScriptRunnerView() {
     });
   }, [libraryManifest, librarySelectedCategory, librarySelectedRisk, librarySearchQuery]);
 
-  const lineCount = scriptContent ? scriptContent.split('\n').length : 0;
+  const lineCount = useMemo(() => {
+    if (!scriptContent) return 0;
+    let count = 1;
+    let idx = -1;
+    while ((idx = scriptContent.indexOf('\n', idx + 1)) !== -1) {
+      count++;
+    }
+    return count;
+  }, [scriptContent]);
   const charCount = scriptContent.length;
 
   const categories: { id: ScriptCategory; label: string; icon: React.ReactNode }[] = [
@@ -636,7 +652,6 @@ export function ScriptRunnerView() {
           </div>
 
           <OutputTerminalPanel
-            outputLogs={outputLogs}
             isExecutingScript={isExecutingScript}
             isElevatedRunning={isElevatedRunning}
             isCancellingScript={isCancellingScript}
@@ -791,57 +806,71 @@ export function ScriptRunnerView() {
 
       {activeRunnerTab === 'history' && (
         <div className="flex-1 min-h-0">
-          <ScriptExecutionHistoryView />
+          <Suspense fallback={null}>
+            <ScriptExecutionHistoryView />
+          </Suspense>
         </div>
       )}
 
-      <ScriptDetailsModal
-        script={previewScript}
-        content={previewContent}
-        isLoading={isLoadingPreview}
-        isElevated={isElevated}
-        isExecutingScript={isExecutingScript}
-        onClose={closeScriptPreview}
-        onLoadToEditor={loadScriptToEditor}
-        onRunDirectly={(script, opts) => runLibraryScriptDirectly(script, opts)}
-        onSimulateImpact={(script, content) => openImpactSimulator(script, content)}
-      />
+      {previewScript && (
+        <Suspense fallback={null}>
+          <ScriptDetailsModal
+            script={previewScript}
+            content={previewContent}
+            isLoading={isLoadingPreview}
+            isElevated={isElevated}
+            isExecutingScript={isExecutingScript}
+            onClose={closeScriptPreview}
+            onLoadToEditor={loadScriptToEditor}
+            onRunDirectly={(script, opts) => runLibraryScriptDirectly(script, opts)}
+            onSimulateImpact={(script, content) => openImpactSimulator(script, content)}
+          />
+        </Suspense>
+      )}
 
-      <ScriptRunnerModal
-        script={parameterDialogScript}
-        initialValues={parameterValues}
-        validationErrors={parameterValidationErrors}
-        isElevated={isElevated}
-        isExecutingScript={isExecutingScript}
-        onClose={closeParameterDialog}
-        onExecute={(script, values, options) =>
-          executeScriptWithParameters(script, values, options)
-        }
-      />
+      {parameterDialogScript && (
+        <Suspense fallback={null}>
+          <ScriptRunnerModal
+            script={parameterDialogScript}
+            initialValues={parameterValues}
+            validationErrors={parameterValidationErrors}
+            isElevated={isElevated}
+            isExecutingScript={isExecutingScript}
+            onClose={closeParameterDialog}
+            onExecute={(script, values, options) =>
+              executeScriptWithParameters(script, values, options)
+            }
+          />
+        </Suspense>
+      )}
 
-      <ImpactSimulatorModal
-        script={impactSimulatorScript}
-        scriptContent={impactSimulatorContent || scriptContent}
-        isOpen={isImpactSimulatorOpen}
-        isElevated={isElevated}
-        isExecutingScript={isExecutingScript}
-        onClose={closeImpactSimulator}
-        onExecuteDryRun={(targetScript, content, shouldElevate) => {
-          if (targetScript) {
-            runLibraryScriptDirectly(targetScript, { runAsAdmin: shouldElevate, dryRun: true });
-          } else {
-            executeScript(content, scriptType, { runAsAdmin: shouldElevate, dryRun: true });
-          }
-        }}
-        onExecuteLive={(targetScript, content, shouldElevate) => {
-          if (targetScript) {
-            runLibraryScriptDirectly(targetScript, { runAsAdmin: shouldElevate, dryRun: false });
-          } else {
-            executeScript(content, scriptType, { runAsAdmin: shouldElevate, dryRun: false });
-          }
-        }}
-        onLoadToEditor={loadScriptToEditor}
-      />
+      {isImpactSimulatorOpen && (
+        <Suspense fallback={null}>
+          <ImpactSimulatorModal
+            script={impactSimulatorScript}
+            scriptContent={impactSimulatorContent || scriptContent}
+            isOpen={isImpactSimulatorOpen}
+            isElevated={isElevated}
+            isExecutingScript={isExecutingScript}
+            onClose={closeImpactSimulator}
+            onExecuteDryRun={(targetScript, content, shouldElevate) => {
+              if (targetScript) {
+                runLibraryScriptDirectly(targetScript, { runAsAdmin: shouldElevate, dryRun: true });
+              } else {
+                executeScript(content, scriptType, { runAsAdmin: shouldElevate, dryRun: true });
+              }
+            }}
+            onExecuteLive={(targetScript, content, shouldElevate) => {
+              if (targetScript) {
+                runLibraryScriptDirectly(targetScript, { runAsAdmin: shouldElevate, dryRun: false });
+              } else {
+                executeScript(content, scriptType, { runAsAdmin: shouldElevate, dryRun: false });
+              }
+            }}
+            onLoadToEditor={loadScriptToEditor}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

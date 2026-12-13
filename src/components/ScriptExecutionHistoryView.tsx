@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   History,
@@ -34,21 +34,23 @@ export const ScriptExecutionHistoryView: React.FC = () => {
 
   const historyList = executionHistory || [];
 
-  const filteredHistory = historyList.filter((record) => {
-    if (statusFilter !== 'all' && record.status !== statusFilter) {
-      return false;
-    }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
-      return (
-        record.scriptName.toLowerCase().includes(q) ||
-        (record.scriptId && record.scriptId.toLowerCase().includes(q)) ||
-        record.scriptType.toLowerCase().includes(q) ||
-        record.timestamp.toLowerCase().includes(q)
-      );
-    }
-    return true;
-  });
+  const filteredHistory = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return historyList.filter((record) => {
+      if (statusFilter !== 'all' && record.status !== statusFilter) {
+        return false;
+      }
+      if (q) {
+        return (
+          record.scriptName.toLowerCase().includes(q) ||
+          (record.scriptId && record.scriptId.toLowerCase().includes(q)) ||
+          record.scriptType.toLowerCase().includes(q) ||
+          record.timestamp.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [historyList, statusFilter, searchQuery]);
 
   const handleClearHistory = () => {
     setConfirmClearOpen(true);

@@ -1,3 +1,4 @@
+import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { Cpu, HardDrive, Thermometer, ChevronDown } from 'lucide-react';
 import { ThermalStatus, TemperatureSensorInfo } from '../types';
@@ -13,7 +14,7 @@ interface TemperatureSensorWidgetProps {
   onSelectSensor?: (sensorId: string | null) => void;
 }
 
-export function TemperatureSensorWidget({
+export const TemperatureSensorWidget = React.memo(function TemperatureSensorWidget({
   title,
   tempC,
   sensorType,
@@ -136,4 +137,4 @@ export function TemperatureSensorWidget({
       )}
     </div>
   );
-}
+});

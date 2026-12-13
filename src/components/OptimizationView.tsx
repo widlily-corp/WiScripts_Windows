@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAppStore } from '../store/useAppStore';
 import { AdminElevationBanner } from './AdminElevationBanner';
@@ -58,18 +58,34 @@ export function OptimizationView() {
   const [expandedCommandId, setExpandedCommandId] = useState<string | null>(null);
 
   // Filter rules by category and search query
-  const filteredOptimizations = optimizations.filter((item) => {
-    const matchesCategory = selectedCategory === 'all' || item.category === selectedCategory;
-    const matchesQuery =
-      !searchQuery ||
-      item.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.description.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      item.powershellCommand.toLowerCase().includes(searchQuery.toLowerCase());
-    return matchesCategory && matchesQuery;
-  });
+  const filteredOptimizations = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return optimizations.filter((item) => {
+      const matchesCategory = selectedCategory === 'all' || item.category === selectedCategory;
+      const matchesQuery =
+        !q ||
+        item.title.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.powershellCommand.toLowerCase().includes(q);
+      return matchesCategory && matchesQuery;
+    });
+  }, [optimizations, selectedCategory, searchQuery]);
 
-  const selectedRules = optimizations.filter((o) => o.isSelected);
+  const selectedRules = useMemo(
+    () => optimizations.filter((o) => o.isSelected),
+    [optimizations]
+  );
   const selectedCount = selectedRules.length;
+
+  const { recommendedCount, categoryCounts } = useMemo(() => {
+    let recCount = 0;
+    const counts: Record<string, number> = { all: optimizations.length };
+    for (const item of optimizations) {
+      if (item.isRecommended) recCount++;
+      counts[item.category] = (counts[item.category] || 0) + 1;
+    }
+    return { recommendedCount: recCount, categoryCounts: counts };
+  }, [optimizations]);
 
   const isButtonDisabled = selectedCount === 0 || isExecuting || (!isElevated && !dryRunMode);
 
@@ -240,14 +256,14 @@ export function OptimizationView() {
             disabled={isExecuting}
             className="px-3 py-1.5 rounded-[6px] border border-border bg-surface text-xs text-text-primary hover:bg-surface-hover transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {t('optimization.recommended')} ({optimizations.filter((o) => o.isRecommended).length})
+            {t('optimization.recommended')} ({recommendedCount})
           </button>
           <button
             onClick={() => applyPreset('telemetry_only')}
             disabled={isExecuting}
             className="px-3 py-1.5 rounded-[6px] border border-border bg-surface text-xs text-text-primary hover:bg-surface-hover transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            {t('optimization.telemetryOnly')} ({optimizations.filter((o) => o.category === 'telemetry').length})
+            {t('optimization.telemetryOnly')} ({categoryCounts.telemetry || 0})
           </button>
           <button
             onClick={() => applyPreset('full_debloat')}
@@ -282,10 +298,7 @@ export function OptimizationView() {
       <div className="flex items-center gap-1.5 border-b border-border overflow-x-auto pb-2">
         {CATEGORIES.map((cat) => {
           const isActive = selectedCategory === cat.id;
-          const count =
-            cat.id === 'all'
-              ? optimizations.length
-              : optimizations.filter((o) => o.category === cat.id).length;
+          const count = categoryCounts[cat.id] || 0;
           return (
             <button
               key={cat.id}

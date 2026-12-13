@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo, useCallback } from 'react';
+import React, { useState, useRef, useMemo, useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FolderSearch } from 'lucide-react';
 import { FsTreeNode } from '../../types';
@@ -40,18 +40,40 @@ export const DiskTreeView: React.FC<DiskTreeViewProps> = ({
 }) => {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const latestScrollTopRef = useRef(0);
   const [scrollTop, setScrollTop] = useState(0);
+  const [debouncedQuery, setDebouncedQuery] = useState(searchQuery);
+
+  useEffect(() => {
+    if (!searchQuery) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timerId = setTimeout(() => {
+      setDebouncedQuery(searchQuery);
+    }, 150);
+    return () => clearTimeout(timerId);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
 
   // Memoized filter calculation
   const displayedTree = useMemo(() => {
     if (!rootNode) return null;
-    if (!searchQuery && sizeFilterThreshold === 0) return rootNode;
+    if (!debouncedQuery && sizeFilterThreshold === 0) return rootNode;
 
     return filterFsTree(rootNode, {
-      query: searchQuery,
+      query: debouncedQuery,
       minBytes: sizeFilterThreshold,
     });
-  }, [rootNode, searchQuery, sizeFilterThreshold]);
+  }, [rootNode, debouncedQuery, sizeFilterThreshold]);
 
   // Flatten the visible (expanded) hierarchy into a linear array for virtualization
   const visibleRows = useMemo<VisibleTreeRow[]>(() => {
@@ -76,7 +98,17 @@ export const DiskTreeView: React.FC<DiskTreeViewProps> = ({
   }, [displayedTree, expandedNodePaths]);
 
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
-    setScrollTop(e.currentTarget.scrollTop);
+    latestScrollTopRef.current = e.currentTarget.scrollTop;
+    if (typeof requestAnimationFrame === 'function') {
+      if (scrollRafRef.current === null) {
+        scrollRafRef.current = requestAnimationFrame(() => {
+          scrollRafRef.current = null;
+          setScrollTop(latestScrollTopRef.current);
+        });
+      }
+    } else {
+      setScrollTop(latestScrollTopRef.current);
+    }
   }, []);
 
   if (!displayedTree || visibleRows.length === 0) {
@@ -145,12 +177,13 @@ export const DiskTreeView: React.FC<DiskTreeViewProps> = ({
             node={row.node}
             depth={row.depth}
             isExpanded={row.isExpanded}
+            rootTotalBytes={rootNode?.sizeBytes ?? 0}
             onToggle={onToggleNode}
             onNavigate={onNavigate}
             onOpenInExplorer={onOpenInExplorer}
             onCopyPath={onCopyPath}
             onOpenDeleteModal={onOpenDeleteModal}
-            searchQuery={searchQuery}
+            searchQuery={debouncedQuery}
           />
         ))}
         {bottomSpacerHeight > 0 && <div style={{ height: `${bottomSpacerHeight}px` }} />}

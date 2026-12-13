@@ -19,6 +19,7 @@ interface DiskTreeNodeRowProps {
   node: FsTreeNode;
   depth: number;
   isExpanded: boolean;
+  rootTotalBytes?: number;
   onToggle: (path: string) => void;
   onNavigate: (path: string) => void;
   onOpenInExplorer: (path: string) => void;
@@ -27,22 +28,25 @@ interface DiskTreeNodeRowProps {
   searchQuery?: string;
 }
 
-export const DiskTreeNodeRow: React.FC<DiskTreeNodeRowProps> = ({
+export const DiskTreeNodeRow: React.FC<DiskTreeNodeRowProps> = React.memo(({
   node,
   depth,
   isExpanded,
+  rootTotalBytes = 0,
   onToggle,
   onNavigate,
   onOpenInExplorer,
   onCopyPath,
   onOpenDeleteModal,
-  searchQuery,
 }) => {
   const { t } = useTranslation();
   const isDirectory = node.isDir || node.isDirectory || (node.children && node.children.length > 0);
   const isProtected = node.isSystemProtected || isSystemProtectedPath(node.path);
 
-  const percentage = node.percentageOfParent !== undefined ? node.percentageOfParent : (node.percentageOfRoot || 0);
+  const dynamicRootPct =
+    rootTotalBytes > 0 ? (node.sizeBytes / rootTotalBytes) * 100 : (node.percentageOfRoot || 0);
+  const percentage =
+    node.percentageOfParent !== undefined ? node.percentageOfParent : dynamicRootPct;
 
   let barColor = 'bg-brand';
   if (percentage > 50) barColor = 'bg-status-danger';
@@ -53,8 +57,8 @@ export const DiskTreeNodeRow: React.FC<DiskTreeNodeRowProps> = ({
 
   return (
     <div
-      className="group flex items-center justify-between px-3 py-2 hover:bg-surface-hover border-b border-border-subtle text-xs transition-colors font-sans"
-      style={{ paddingLeft: (depth * 20 + 12) + 'px' }}
+      className="group h-[44px] flex items-center justify-between px-3 hover:bg-surface-hover border-b border-border-subtle text-xs transition-colors font-sans box-border"
+      style={{ height: 44, paddingLeft: (depth * 20 + 12) + 'px' }}
     >
       {/* Left: Expand, Icon, Name, Protected Badge */}
       <div className="flex items-center gap-2 min-w-0 flex-1 pr-4">
@@ -137,11 +141,11 @@ export const DiskTreeNodeRow: React.FC<DiskTreeNodeRowProps> = ({
         </div>
 
         {/* Size */}
-        <div className="text-right w-24">
-          <div className="font-bold font-mono text-text-primary">
+        <div className="text-right w-24 leading-tight">
+          <div className="font-bold font-mono text-text-primary leading-tight">
             {formatBytes(node.sizeBytes)}
           </div>
-          <div className="text-[10px] font-mono text-text-muted truncate">
+          <div className="text-[10px] font-mono text-text-muted truncate leading-tight">
             {formatTabularBytes(node.sizeBytes)}
           </div>
         </div>
@@ -198,4 +202,4 @@ export const DiskTreeNodeRow: React.FC<DiskTreeNodeRowProps> = ({
       </div>
     </div>
   );
-};
+});

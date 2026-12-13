@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Terminal, ShieldAlert, Timer, Square, ArrowDown, Download, Trash2 } from 'lucide-react';
+import { useAppStore } from '../../store/useAppStore';
 import { PaginationBar, usePagination } from '../common/VirtualList';
 
 export interface ScriptOutputLine {
@@ -11,7 +12,7 @@ export interface ScriptOutputLine {
 }
 
 interface OutputTerminalPanelProps {
-  outputLogs: ScriptOutputLine[];
+  outputLogs?: ScriptOutputLine[];
   isExecutingScript: boolean;
   isElevatedRunning: boolean;
   isCancellingScript: boolean;
@@ -24,7 +25,7 @@ interface OutputTerminalPanelProps {
 }
 
 export function OutputTerminalPanel({
-  outputLogs,
+  outputLogs: propOutputLogs,
   isExecutingScript,
   isElevatedRunning,
   isCancellingScript,
@@ -36,7 +37,9 @@ export function OutputTerminalPanel({
   onClearLogs,
 }: OutputTerminalPanelProps) {
   const { t } = useTranslation();
-  const terminalEndRef = useRef<HTMLDivElement>(null);
+  const storeOutputLogs = useAppStore((s) => s.outputLogs);
+  const outputLogs = propOutputLogs ?? storeOutputLogs;
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const pagination = usePagination(outputLogs, 150);
   const prevLenRef = useRef(outputLogs.length);
 
@@ -48,8 +51,8 @@ export function OutputTerminalPanel({
   }, [autoScroll, outputLogs.length, pagination.totalPages, pagination.setPage]);
 
   useEffect(() => {
-    if (autoScroll && terminalEndRef.current) {
-      terminalEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    if (autoScroll && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = scrollContainerRef.current.scrollHeight;
     }
   }, [outputLogs, autoScroll, pagination.page]);
 
@@ -136,7 +139,7 @@ export function OutputTerminalPanel({
       </div>
 
       <div className="relative flex-1 bg-surface-subtle border border-border rounded-[6px] overflow-hidden flex flex-col">
-        <div className="p-3 font-mono text-xs text-text-code h-80 overflow-y-auto space-y-1 select-text">
+        <div ref={scrollContainerRef} className="p-3 font-mono text-xs text-text-code h-80 overflow-y-auto space-y-1 select-text">
           {outputLogs.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-text-secondary text-center p-4 space-y-2 select-none">
               <Terminal className="h-8 w-8 text-text-secondary/40" />
@@ -162,7 +165,6 @@ export function OutputTerminalPanel({
               </div>
             ))
           )}
-          <div ref={terminalEndRef} />
         </div>
         {outputLogs.length > 150 && (
           <PaginationBar

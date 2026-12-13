@@ -22,6 +22,10 @@ import {
   Disc,
 } from 'lucide-react';
 
+const formatPercentValue = (v: number) => `${v.toFixed(1)}%`;
+const formatMbpsValue = (v: number) => `${v.toFixed(1)} MB/s`;
+const formatKbpsValue = (v: number) => `${v.toFixed(1)} KB/s`;
+
 function formatBytesPerSec(bytes: number): string {
   if (!bytes || bytes <= 0) return '0.0 B/s';
   if (bytes < 1024) return `${bytes.toFixed(0)} B/s`;
@@ -67,7 +71,20 @@ export function Dashboard() {
   }, [sensorItems]);
 
   useEffect(() => {
-    fetchOptimizationsStatus();
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(() => {
+        void fetchOptimizationsStatus();
+      }, { timeout: 500 });
+      return () => win.cancelIdleCallback?.(idleId);
+    }
+    const timerId = setTimeout(() => {
+      void fetchOptimizationsStatus();
+    }, 0);
+    return () => clearTimeout(timerId);
   }, [fetchOptimizationsStatus]);
 
   const unappliedCount = useMemo(
@@ -239,7 +256,7 @@ export function Dashboard() {
             gradientId="cpu-grad"
             height={50}
             maxValOverride={100}
-            valueFormatter={(v) => `${v.toFixed(1)}%`}
+            valueFormatter={formatPercentValue}
           />
         </div>
 
@@ -262,7 +279,7 @@ export function Dashboard() {
             gradientId="ram-grad"
             height={50}
             maxValOverride={100}
-            valueFormatter={(v) => `${v.toFixed(1)}%`}
+            valueFormatter={formatPercentValue}
           />
         </div>
 
@@ -280,7 +297,7 @@ export function Dashboard() {
             colorHex="#F59E0B"
             gradientId="disk-grad"
             height={50}
-            valueFormatter={(v) => `${v.toFixed(1)} MB/s`}
+            valueFormatter={formatMbpsValue}
           />
         </div>
 
@@ -298,7 +315,7 @@ export function Dashboard() {
             colorHex="#06B6D4"
             gradientId="net-grad"
             height={50}
-            valueFormatter={(v) => `${v.toFixed(1)} KB/s`}
+            valueFormatter={formatKbpsValue}
           />
         </div>
       </div>

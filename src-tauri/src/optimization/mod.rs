@@ -58,8 +58,16 @@ mod task_com {
 
     pub fn is_task_disabled(folder_path: &str, task_name: &str) -> Result<bool, String> {
         let (_guard, service) = connect_task_service()?;
-        let folder = unsafe { service.GetFolder(&BSTR::from(folder_path)) }
-            .map_err(|e| format!("ITaskService::GetFolder('{}') failed: {:?}", folder_path, e))?;
+        let folder = match unsafe { service.GetFolder(&BSTR::from(folder_path)) } {
+            Ok(f) => f,
+            Err(e) if is_not_found_hresult(e.code()) => return Ok(false),
+            Err(e) => {
+                return Err(format!(
+                    "ITaskService::GetFolder('{}') failed: {:?}",
+                    folder_path, e
+                ))
+            }
+        };
         let task = match unsafe { folder.GetTask(&BSTR::from(task_name)) } {
             Ok(t) => t,
             Err(e) if is_not_found_hresult(e.code()) => return Ok(false),
@@ -77,12 +85,21 @@ mod task_com {
 
     pub fn disable_tasks(folder_path: &str, task_names: &[&str]) -> Result<String, String> {
         let (_guard, service) = connect_task_service()?;
-        let folder = unsafe { service.GetFolder(&BSTR::from(folder_path)) }.map_err(|e| {
-            format!(
-                "ITaskService::GetFolder('{}') failed: {:?}",
-                folder_path, e
-            )
-        })?;
+        let folder = match unsafe { service.GetFolder(&BSTR::from(folder_path)) } {
+            Ok(f) => f,
+            Err(e) if is_not_found_hresult(e.code()) => {
+                return Ok(format!(
+                    "Native COM ITaskService: Task folder '{}' not present (treated as already disabled)",
+                    folder_path
+                ))
+            }
+            Err(e) => {
+                return Err(format!(
+                    "ITaskService::GetFolder('{}') failed: {:?}",
+                    folder_path, e
+                ))
+            }
+        };
 
         let mut disabled_count = 0usize;
         for &task_name in task_names {

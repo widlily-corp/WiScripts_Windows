@@ -9,7 +9,7 @@
 Unicode True
 
 !ifndef VERSION
-  !define VERSION "2.0.0"
+  !define VERSION "2.0.1"
 !endif
 !ifndef EXE_SOURCE
   !define EXE_SOURCE "..\target\release\wiscripts-native.exe"

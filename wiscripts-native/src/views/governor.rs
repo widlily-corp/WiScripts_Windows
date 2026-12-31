@@ -116,6 +116,7 @@ impl GovernorView {
             None => ("—".into(), "—".into(), "—".into(), "—".into()),
         };
 
+        let trimmed_unit = if ru { "МБ" } else { "MB" };
         unified_kpi_strip(
             ui,
             &theme,
@@ -142,7 +143,7 @@ impl GovernorView {
                     label: if ru { "Освобождено" } else { "Trimmed RAM" },
                     top_right: "",
                     value: &trimmed_mb,
-                    unit: "MB",
+                    unit: trimmed_unit,
                     sub: if ru { "За сессию" } else { "Session total" },
                     progress: None,
                     accent: false,
@@ -265,6 +266,8 @@ impl GovernorView {
                             .color(theme.text_muted()),
                     );
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.set_min_height(30.0);
                         for (lbl, mask) in [
                             ("0-1", "0x03"),
                             ("0-3", "0x0F"),
@@ -287,14 +290,20 @@ impl GovernorView {
                 });
             });
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new(if ru { "Приоритет" } else { "Priority" })
-                        .font(fonts::semibold(12.0))
-                        .color(theme.text_secondary()),
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(76.0, 30.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(
+                            RichText::new(if ru { "Приоритет" } else { "Priority" })
+                                .font(fonts::semibold(12.0))
+                                .color(theme.text_secondary()),
+                        );
+                    },
                 );
-                ui.add_space(10.0);
                 for &prio in PRIORITIES {
                     if glass_pill_toggle(ui, &theme, prio, self.form_priority == prio, None)
                         .clicked()
@@ -380,73 +389,48 @@ impl GovernorView {
                         );
                         ui.add_space(4.0);
                         for (i, rule) in rules.into_iter().enumerate() {
-                            glass_list_row(ui, &theme, i, 40.0, |ui| {
-                                let w = ui.available_width();
-                                ui.horizontal(|ui| {
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w * 0.30, 24.0),
-                                        Layout::left_to_right(Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(&rule.process_name)
-                                                    .font(fonts::mono(12.0))
-                                                    .color(theme.text_primary()),
-                                            );
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w * 0.22, 24.0),
-                                        Layout::left_to_right(Align::Center),
-                                        |ui| {
-                                            glass_badge(
-                                                ui,
-                                                &theme,
-                                                &rule.target_priority,
-                                                Self::priority_tone(&rule.target_priority),
-                                            );
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w * 0.18, 24.0),
-                                        Layout::left_to_right(Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(&rule.core_affinity_mask)
-                                                    .font(fonts::mono(11.5))
-                                                    .color(theme.text_secondary()),
-                                            );
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w * 0.15, 24.0),
-                                        Layout::left_to_right(Align::Center),
-                                        |ui| {
-                                            let txt = rule
-                                                .auto_trim_memory_mb_threshold
-                                                .map(|v| format!("{v} MB"))
-                                                .unwrap_or_else(|| "—".to_string());
-                                            ui.label(
-                                                RichText::new(txt)
-                                                    .font(fonts::mono(11.5))
-                                                    .color(theme.text_muted()),
-                                            );
-                                        },
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if glass_button_enabled(
-                                            ui,
-                                            &theme,
-                                            if ru { "Удалить" } else { "Delete" },
-                                            Some(Icon::Trash),
-                                            ButtonVariant::Danger,
-                                            !self.action_slot.in_flight,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.pending_delete_rule = Some(rule.process_name.clone());
-                                        }
-                                    });
-                                });
+                            glass_list_row(ui, &theme, i, 42.0, |ui| {
+                                let row_w = ui.available_width();
+                                let col_gap = 8.0;
+                                let c0 = (row_w * 0.30 - col_gap).max(40.0);
+                                let c1 = (row_w * 0.22 - col_gap).max(40.0);
+                                let c2 = (row_w * 0.18 - col_gap).max(40.0);
+                                let c3 = (row_w * 0.15 - col_gap).max(40.0);
+                                let c4 = (row_w - c0 - c1 - c2 - c3 - col_gap * 4.0).max(60.0);
+                                let row_h = 28.0;
+                                let mb_unit = if ru { "МБ" } else { "MB" };
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), egui::Sense::hover());
+                                let mut x = rect.left();
+                                let mk = |w: f32, x0: f32| egui::Rect::from_min_size(egui::pos2(x0, rect.top()), Vec2::new(w, row_h));
+
+                                let r0 = mk(c0, x); x += c0 + col_gap;
+                                let r1 = mk(c1, x); x += c1 + col_gap;
+                                let r2 = mk(c2, x); x += c2 + col_gap;
+                                let r3 = mk(c3, x); x += c3 + col_gap;
+                                let r4 = mk(c4, x);
+
+                                let mut u0 = ui.new_child(egui::UiBuilder::new().max_rect(r0).layout(Layout::left_to_right(Align::Center)));
+                                u0.set_clip_rect(r0.intersect(ui.clip_rect()));
+                                u0.add(egui::Label::new(RichText::new(&rule.process_name).font(fonts::mono(12.0)).color(theme.text_primary())).truncate());
+
+                                let mut u1 = ui.new_child(egui::UiBuilder::new().max_rect(r1).layout(Layout::left_to_right(Align::Center)));
+                                u1.set_clip_rect(r1.intersect(ui.clip_rect()));
+                                glass_badge(&mut u1, &theme, &rule.target_priority, Self::priority_tone(&rule.target_priority));
+
+                                let mut u2 = ui.new_child(egui::UiBuilder::new().max_rect(r2).layout(Layout::left_to_right(Align::Center)));
+                                u2.set_clip_rect(r2.intersect(ui.clip_rect()));
+                                u2.add(egui::Label::new(RichText::new(&rule.core_affinity_mask).font(fonts::mono(11.5)).color(theme.text_secondary())).truncate());
+
+                                let mut u3 = ui.new_child(egui::UiBuilder::new().max_rect(r3).layout(Layout::left_to_right(Align::Center)));
+                                u3.set_clip_rect(r3.intersect(ui.clip_rect()));
+                                let txt = rule.auto_trim_memory_mb_threshold.map(|v| format!("{v} {mb_unit}")).unwrap_or_else(|| "—".to_string());
+                                u3.add(egui::Label::new(RichText::new(txt).font(fonts::mono(11.5)).color(theme.text_muted())).truncate());
+
+                                let mut u4 = ui.new_child(egui::UiBuilder::new().max_rect(r4).layout(Layout::right_to_left(Align::Center)));
+                                u4.set_clip_rect(r4.intersect(ui.clip_rect()));
+                                if glass_button_enabled(&mut u4, &theme, if ru { "Удалить" } else { "Delete" }, Some(Icon::Trash), ButtonVariant::Danger, !self.action_slot.in_flight).clicked() {
+                                    self.pending_delete_rule = Some(rule.process_name.clone());
+                                }
                             });
                         }
                     }
@@ -510,100 +494,59 @@ impl GovernorView {
                         );
                         ui.add_space(4.0);
                         for (i, proc_info) in rows.into_iter().enumerate() {
-                            glass_list_row(ui, &theme, i, 38.0, |ui| {
-                                let w = ui.available_width();
-                                ui.horizontal(|ui| {
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w * 0.30, 24.0),
-                                        Layout::left_to_right(Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(&proc_info.name)
-                                                    .font(fonts::semibold(12.5))
-                                                    .color(theme.text_primary()),
-                                            );
-                                            ui.label(
-                                                RichText::new(format!("PID {}", proc_info.pid))
-                                                    .font(fonts::mono(10.5))
-                                                    .color(theme.text_muted()),
-                                            );
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w * 0.12, 24.0),
-                                        Layout::left_to_right(Align::Center),
-                                        |ui| {
-                                            let cpu_col = if proc_info.cpu_usage > 20.0 {
-                                                theme.warning()
-                                            } else {
-                                                theme.text_secondary()
-                                            };
-                                            ui.label(
-                                                RichText::new(format!("{:.1}%", proc_info.cpu_usage))
-                                                    .font(fonts::mono(11.5))
-                                                    .color(cpu_col),
-                                            );
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w * 0.18, 24.0),
-                                        Layout::left_to_right(Align::Center),
-                                        |ui| {
-                                            glass_badge(
-                                                ui,
-                                                &theme,
-                                                &proc_info.current_priority,
-                                                Self::priority_tone(&proc_info.current_priority),
-                                            );
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(w * 0.18, 24.0),
-                                        Layout::left_to_right(Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                RichText::new(&proc_info.assigned_cores)
-                                                    .font(fonts::mono(11.0))
-                                                    .color(theme.text_muted()),
-                                            );
-                                        },
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if glass_button_enabled(
-                                            ui,
-                                            &theme,
-                                            if ru { "Трим" } else { "Trim" },
-                                            Some(Icon::Layers),
-                                            ButtonVariant::Secondary,
-                                            !self.action_slot.in_flight,
-                                        )
-                                        .clicked()
-                                        {
-                                            let pid = proc_info.pid;
-                                            let name = proc_info.name.clone();
-                                            self.action_slot.start(move || {
-                                                governor::trim_process_working_set(pid).map(|mb| {
-                                                    if ru {
-                                                        format!("{name} (PID {pid}): {mb} МБ")
-                                                    } else {
-                                                        format!("{name} (PID {pid}): {mb} MB")
-                                                    }
-                                                })
-                                            });
-                                        }
-                                        if glass_button(
-                                            ui,
-                                            &theme,
-                                            if ru { "+ Правило" } else { "+ Rule" },
-                                            None,
-                                            ButtonVariant::Ghost,
-                                        )
-                                        .clicked()
-                                        {
-                                            self.form_process_name = proc_info.name.clone();
-                                        }
+                            glass_list_row(ui, &theme, i, 40.0, |ui| {
+                                let row_w = ui.available_width();
+                                let col_gap = 8.0;
+                                let c0 = (row_w * 0.30 - col_gap).max(40.0);
+                                let c1 = (row_w * 0.12 - col_gap).max(36.0);
+                                let c2 = (row_w * 0.18 - col_gap).max(48.0);
+                                let c3 = (row_w * 0.18 - col_gap).max(48.0);
+                                let c4 = (row_w - c0 - c1 - c2 - c3 - col_gap * 4.0).max(80.0);
+                                let row_h = 28.0;
+                                let (rect, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), egui::Sense::hover());
+                                let mut x = rect.left();
+                                let mk = |w: f32, x0: f32| egui::Rect::from_min_size(egui::pos2(x0, rect.top()), Vec2::new(w, row_h));
+
+                                let r0 = mk(c0, x); x += c0 + col_gap;
+                                let r1 = mk(c1, x); x += c1 + col_gap;
+                                let r2 = mk(c2, x); x += c2 + col_gap;
+                                let r3 = mk(c3, x); x += c3 + col_gap;
+                                let r4 = mk(c4, x);
+
+                                let mut u0 = ui.new_child(egui::UiBuilder::new().max_rect(r0).layout(Layout::left_to_right(Align::Center)));
+                                u0.set_clip_rect(r0.intersect(ui.clip_rect()));
+                                u0.spacing_mut().item_spacing.x = 6.0;
+                                u0.add(egui::Label::new(RichText::new(&proc_info.name).font(fonts::semibold(12.0)).color(theme.text_primary())).truncate());
+                                u0.label(RichText::new(format!("PID {}", proc_info.pid)).font(fonts::mono(10.5)).color(theme.text_muted()));
+
+                                let mut u1 = ui.new_child(egui::UiBuilder::new().max_rect(r1).layout(Layout::left_to_right(Align::Center)));
+                                u1.set_clip_rect(r1.intersect(ui.clip_rect()));
+                                let cpu_col = if proc_info.cpu_usage > 20.0 { theme.warning() } else { theme.text_secondary() };
+                                u1.label(RichText::new(format!("{:.1}%", proc_info.cpu_usage)).font(fonts::mono(11.5)).color(cpu_col));
+
+                                let mut u2 = ui.new_child(egui::UiBuilder::new().max_rect(r2).layout(Layout::left_to_right(Align::Center)));
+                                u2.set_clip_rect(r2.intersect(ui.clip_rect()));
+                                glass_badge(&mut u2, &theme, &proc_info.current_priority, Self::priority_tone(&proc_info.current_priority));
+
+                                let mut u3 = ui.new_child(egui::UiBuilder::new().max_rect(r3).layout(Layout::left_to_right(Align::Center)));
+                                u3.set_clip_rect(r3.intersect(ui.clip_rect()));
+                                u3.add(egui::Label::new(RichText::new(&proc_info.assigned_cores).font(fonts::mono(11.0)).color(theme.text_muted())).truncate());
+
+                                let mut u4 = ui.new_child(egui::UiBuilder::new().max_rect(r4).layout(Layout::right_to_left(Align::Center)));
+                                u4.set_clip_rect(r4.intersect(ui.clip_rect()));
+                                u4.spacing_mut().item_spacing.x = 6.0;
+                                if glass_button_enabled(&mut u4, &theme, if ru { "Трим" } else { "Trim" }, Some(Icon::Layers), ButtonVariant::Secondary, !self.action_slot.in_flight).clicked() {
+                                    let pid = proc_info.pid;
+                                    let name = proc_info.name.clone();
+                                    self.action_slot.start(move || {
+                                        governor::trim_process_working_set(pid).map(|mb| {
+                                            if ru { format!("{name} (PID {pid}): {mb} МБ") } else { format!("{name} (PID {pid}): {mb} MB") }
+                                        })
                                     });
-                                });
+                                }
+                                if glass_button(&mut u4, &theme, if ru { "+ Правило" } else { "+ Rule" }, None, ButtonVariant::Ghost).clicked() {
+                                    self.form_process_name = proc_info.name.clone();
+                                }
                             });
                         }
                     } else if let Some(err) = &self.status_slot.error {

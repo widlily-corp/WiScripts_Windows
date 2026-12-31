@@ -376,7 +376,7 @@ impl HardwareHealthView {
                         enable_ultimate_performance_scheme_blocking()
                             .map(|s| {
                                 if ru {
-                                    format!("Активирована схема: {}", s.name)
+                                    format!("Включено: {}", s.name)
                                 } else {
                                     format!("Enabled: {}", s.name)
                                 }

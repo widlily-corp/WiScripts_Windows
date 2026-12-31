@@ -16,7 +16,7 @@ use crate::theme::GlassTheme;
 use crate::widgets::BadgeTone;
 
 /// Current synchronized WiScripts application version.
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "2.0.1";
 
 /// Transient floating toast notification rendered by the app shell.
 #[derive(Clone, Debug)]

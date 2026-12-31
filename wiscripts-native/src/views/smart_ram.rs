@@ -45,12 +45,14 @@ impl Default for SmartRamView {
 }
 
 impl SmartRamView {
-    fn fmt_gb(bytes: u64) -> String {
-        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    fn fmt_gb(bytes: u64, ru: bool) -> String {
+        let unit = if ru { "ГБ" } else { "GB" };
+        format!("{:.2} {unit}", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
     }
 
-    fn fmt_mb(bytes: u64) -> String {
-        format!("{:.0} MB", bytes as f64 / (1024.0 * 1024.0))
+    fn fmt_mb(bytes: u64, ru: bool) -> String {
+        let unit = if ru { "МБ" } else { "MB" };
+        format!("{:.0} {unit}", bytes as f64 / (1024.0 * 1024.0))
     }
 
     fn poll_all(&mut self, ctx: &mut ViewContext<'_>) {
@@ -157,10 +159,14 @@ impl SmartRamView {
 
         if let Some(b) = self.breakdown_slot.data.clone() {
             let used_s = format!("{:.1}", b.used_bytes as f64 / (1024.0 * 1024.0 * 1024.0));
-            let total_s = format!("{:.1} GB", b.total_physical_bytes as f64 / (1024.0 * 1024.0 * 1024.0));
-            let paged_s = Self::fmt_mb(b.paged_pool_bytes);
-            let nonpaged_s = Self::fmt_mb(b.non_paged_pool_bytes);
-            let cache_s = Self::fmt_mb(b.system_cache_bytes);
+            let gb_unit = if ru { "ГБ" } else { "GB" };
+            let total_s = format!(
+                "{:.1} {gb_unit}",
+                b.total_physical_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+            );
+            let paged_s = Self::fmt_mb(b.paged_pool_bytes, ru);
+            let nonpaged_s = Self::fmt_mb(b.non_paged_pool_bytes, ru);
+            let cache_s = Self::fmt_mb(b.system_cache_bytes, ru);
 
             unified_kpi_strip(
                 ui,
@@ -170,7 +176,7 @@ impl SmartRamView {
                         label: if ru { "Использовано" } else { "Used RAM" },
                         top_right: &total_s,
                         value: &used_s,
-                        unit: "GB",
+                        unit: gb_unit,
                         sub: &format!("{:.0}%", b.usage_percent),
                         progress: Some((b.usage_percent / 100.0).clamp(0.0, 1.0)),
                         accent: true,
@@ -223,7 +229,7 @@ impl SmartRamView {
                         glass_badge(
                             ui,
                             &theme,
-                            &format!("{:.1} MB", res.mb_freed),
+                            &format!("{:.1} {}", res.mb_freed, if ru { "МБ" } else { "MB" }),
                             if res.success {
                                 BadgeTone::Success
                             } else {
@@ -272,10 +278,15 @@ impl SmartRamView {
                 let free_gb = b.free_bytes as f32 / (1024.0 * 1024.0 * 1024.0);
                 let total_gb = (b.total_physical_bytes as f32 / (1024.0 * 1024.0 * 1024.0)).max(1.0);
 
-                let used_txt = Self::fmt_gb(b.used_bytes);
-                let standby_txt = Self::fmt_mb(b.standby_bytes);
-                let modified_txt = Self::fmt_mb(b.modified_bytes);
-                let free_txt = Self::fmt_gb(b.free_bytes);
+                let used_txt = Self::fmt_gb(b.used_bytes, ru);
+                let standby_txt = Self::fmt_gb(b.standby_bytes, ru);
+                let modified_txt = Self::fmt_gb(b.modified_bytes, ru);
+                let free_txt = Self::fmt_gb(b.free_bytes, ru);
+                let standby_col = if theme.is_dark_visual() {
+                    Color32::from_rgb(100, 116, 158)
+                } else {
+                    Color32::from_rgb(92, 112, 160)
+                };
 
                 segmented_storage_bar(
                     ui,
@@ -291,7 +302,7 @@ impl SmartRamView {
                             label: "Standby",
                             value_text: &standby_txt,
                             amount: standby_gb,
-                            color: Color32::from_rgb(100, 116, 158),
+                            color: standby_col,
                         },
                         StorageSegment {
                             label: "Modified",
@@ -455,23 +466,29 @@ impl SmartRamView {
 
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    glass_switch(ui, &theme, &mut cfg.purge_standby);
-                    ui.label(
-                        RichText::new(if ru { "Очищать Standby" } else { "Purge standby" })
-                            .font(fonts::regular(12.5))
+                    ui.spacing_mut().item_spacing = Vec2::new(16.0, 8.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        glass_switch(ui, &theme, &mut cfg.purge_standby);
+                        ui.label(
+                            RichText::new(if ru { "Очищать Standby" } else { "Purge standby" })
+                                .font(fonts::regular(12.0))
+                                .color(theme.text_secondary()),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        glass_switch(ui, &theme, &mut cfg.purge_working_sets);
+                        ui.label(
+                            RichText::new(if ru {
+                                "Обрезать Working Sets"
+                            } else {
+                                "Trim working sets"
+                            })
+                            .font(fonts::regular(12.0))
                             .color(theme.text_secondary()),
-                    );
-                    ui.add_space(14.0);
-                    glass_switch(ui, &theme, &mut cfg.purge_working_sets);
-                    ui.label(
-                        RichText::new(if ru {
-                            "Обрезать Working Sets"
-                        } else {
-                            "Trim working sets"
-                        })
-                        .font(fonts::regular(12.5))
-                        .color(theme.text_secondary()),
-                    );
+                        );
+                    });
                 });
 
                 ui.add_space(8.0);

@@ -45,6 +45,232 @@ impl ScriptTypeOption {
     }
 }
 
+fn localize_script_category(cat: &str, is_ru: bool) -> &str {
+    if !is_ru {
+        return match cat {
+            "maintenance" => "Maintenance",
+            "network" => "Network",
+            "security" => "Security",
+            "performance" => "Performance",
+            "diagnostics" => "Diagnostics",
+            other => other,
+        };
+    }
+    match cat {
+        "maintenance" => "Обслуживание",
+        "network" => "Сеть",
+        "security" => "Безопасность",
+        "performance" => "Производительность",
+        "diagnostics" => "Диагностика",
+        other => other,
+    }
+}
+
+fn localize_script_risk(risk: &str, is_ru: bool) -> &str {
+    match (risk.to_ascii_lowercase().as_str(), is_ru) {
+        ("safe", true) => "Безопасно",
+        ("safe", false) => "Safe",
+        ("elevated", true) => "Повышенный",
+        ("elevated", false) => "Elevated",
+        ("critical", true) => "Критический",
+        ("critical", false) => "Critical",
+        _ => risk,
+    }
+}
+
+fn localize_script_meta<'a>(entry: &'a ScriptManifestEntry, is_ru: bool) -> (&'a str, &'a str) {
+    if !is_ru {
+        return (entry.name.as_str(), entry.description.as_str());
+    }
+    match entry.id.as_str() {
+        "maint-clear-wu-cache" => (
+            "Очистка кэша обновлений Windows",
+            "Останавливает службы обновлений (wuauserv, bits, cryptsvc), очищает SoftwareDistribution/Download и Catroot2, затем запускает службы снова.",
+        ),
+        "maint-rebuild-icon-cache" => (
+            "Пересборка кэша значков и миниатюр",
+            "Перезапускает проводник Windows и удаляет повреждённые базы IconCache.db и thumbcache.",
+        ),
+        "maint-clean-winsxs" => (
+            "Очистка хранилища компонентов WinSxS",
+            "Выполняет DISM StartComponentCleanup (и опционально ResetBase) для освобождения места от устаревших компонентов Windows.",
+        ),
+        "net-flush-dns-winsock" => (
+            "Сброс DNS и каталога Winsock",
+            "Очищает кэш DNS, перерегистрирует клиент DNS, сбрасывает NetBIOS и каталог Winsock.",
+        ),
+        "net-reset-tcp-ip" => (
+            "Сброс стека TCP/IP",
+            "Сбрасывает настройки IPv4/IPv6, обновляет аренду DHCP и очищает таблицу ARP.",
+        ),
+        "net-optimize-tcp-window" => (
+            "Оптимизация окна TCP и RSS",
+            "Настраивает автонастройку окна приёма TCP, алгоритм перегрузки CUBIC/CTCP и масштабирование RSS.",
+        ),
+        "sec-harden-smb-netbios" => (
+            "Усиление SMB и отключение NetBIOS/LLMNR",
+            "Повышает безопасность SMB и отключает устаревшие протоколы широковещания NetBIOS и LLMNR.",
+        ),
+        "sec-disable-powershell-v2" => (
+            "Отключение устаревшего PowerShell 2.0",
+            "Отключает небезопасный компонент Windows PowerShell 2.0.",
+        ),
+        "sec-verify-system-files" => (
+            "Проверка целостности системных файлов",
+            "Проверяет образ системы и системные файлы Windows (DISM / SFC).",
+        ),
+        "perf-ultimate-performance" => (
+            "Максимальная производительность питания",
+            "Активирует скрытую схему электропитания Ultimate Performance.",
+        ),
+        "perf-disable-core-parking" => (
+            "Отключение парковки ядер ЦП (от сети)",
+            "Отключает парковку ядер процессора при работе от адаптера питания.",
+        ),
+        "perf-optimize-ntfs-memory" => (
+            "Оптимизация памяти и I/O NTFS",
+            "Настраивает кэширование памяти и параметры ввода-вывода файловой системы NTFS.",
+        ),
+        "diag-export-battery-report" => (
+            "Отчёт о состоянии батареи и питания",
+            "Экспортирует системный отчёт powercfg об износе аккумулятора и энергопотреблении.",
+        ),
+        "diag-analyze-bsod-dumps" => (
+            "Анализ дампов сбоев BSOD",
+            "Собирает сведения о критических сбоях BugCheck и файлах минидампов.",
+        ),
+        "diag-dump-network-connections" => (
+            "Выгрузка сетевых соединений по процессам",
+            "Сохраняет таблицу активных подключений TCP/UDP с привязкой к PID и именам процессов.",
+        ),
+        "diag-deep-network-audit" => (
+            "Глубокий аудит сети и интернета",
+            "Выполняет расширенную проверку маршрутизации, DNS, адаптеров и доступности узлов.",
+        ),
+        "diag-network-stability-jitter" => (
+            "Тест стабильности, джиттера и потерь",
+            "Измеряет задержку, разброс пинга (джиттер) и потерю пакетов.",
+        ),
+        "net-full-reset-repair" => (
+            "Полный сброс и восстановление сети",
+            "Комплексный сброс сетевого стека, Winsock, DNS и обновление IP-адресов.",
+        ),
+        "net-restore-hosts-file" => (
+            "Восстановление и очистка файла hosts",
+            "Очищает лишние записи и возвращает стандартный системный файл hosts.",
+        ),
+        "net-disable-quic-http3" => (
+            "Отключение QUIC (обход HTTP/3)",
+            "Принудительно отключает протокол QUIC/HTTP/3 для устранения проблем с сайтами и прокси.",
+        ),
+        "net-fix-yandex-access" => (
+            "Исправление доступа и DNS для Яндекса",
+            "Проверяет и корректирует DNS-маршрутизацию сервисов Яндекса.",
+        ),
+        "net-setup-lan-sharing" => (
+            "Настройка общего доступа в локальной сети",
+            "Включает сетевое обнаружение и общий доступ к файлам и папкам по LAN.",
+        ),
+        "maint-deep-system-recovery" => (
+            "Глубокое восстановление компонентов и служб",
+            "Комплексное исправление служб и системных компонентов Windows.",
+        ),
+        "perf-windows-os-tweaks" => (
+            "Твики производительности и приватности",
+            "Применяет безопасный набор системных настроек для ускорения и снижения фоновой активности.",
+        ),
+        "perf-power-ac-mode" => (
+            "Профиль высокой производительности (от сети)",
+            "Переключает питание на профиль максимальной скорости при работе от розетки.",
+        ),
+        "perf-power-battery-mode" => (
+            "Профиль энергосбережения (от батареи)",
+            "Снижает энергопотребление и нагрев при автономной работе ноутбука.",
+        ),
+        "perf-power-autoswitcher-service" => (
+            "Автопереключение питания сеть / батарея",
+            "Устанавливает задачу автоматического выбора профиля питания при подключении зарядки.",
+        ),
+        "diag-battery-health-report" => (
+            "Подробный анализ износа батареи",
+            "Показывает проектную/текущую ёмкость, циклы и процент деградации аккумулятора.",
+        ),
+        "diag-gpu-telemetry" => (
+            "Телеметрия GPU, видеопамяти и драйвера",
+            "Собирает данные о видеокарте, объёме VRAM, драйвере и текущем состоянии.",
+        ),
+        "diag-disk-smart-summary" => (
+            "Сводка SMART и физических дисков",
+            "Выводит информацию о здоровье накопителей, интерфейсах и параметрах SMART.",
+        ),
+        "net-flush-dns-renew-ip" => (
+            "Очистка DNS, ARP и обновление DHCP",
+            "Сбрасывает кэш DNS/ARP и запрашивает свежий IP-адрес у DHCP-сервера.",
+        ),
+        "net-latency-diagnostics" => (
+            "Диагностика пинга, джиттера и MTU",
+            "Проверяет задержку и размер MTU до нескольких контрольных узлов.",
+        ),
+        "net-reset-network-adapters" => (
+            "Мягкий перезапуск сетевых адаптеров",
+            "Перезапускает адаптеры и применяет базовую оптимизацию параметров TCP.",
+        ),
+        "maint-clean-windows-update-cache" => (
+            "Очистка кэша Windows Update и SoftwareDistribution",
+            "Безопасно удаляет загруженные временные пакеты обновлений.",
+        ),
+        "maint-fast-disk-drilldown-analyzer" => (
+            "Быстрый иерархический анализ места на диске",
+            "Находит наиболее крупные папки и файлы с пошаговой детализацией.",
+        ),
+        "maint-safe-browser-cache-cleaner" => (
+            "Безопасная очистка кэша браузеров",
+            "Удаляет временный кэш веб-браузеров без затрагивания паролей и закладок.",
+        ),
+        "maint-clean-delivery-optimization" => (
+            "Очистка кэша оптимизации доставки",
+            "Освобождает место, занятое кэшем P2P-обновлений Delivery Optimization.",
+        ),
+        "sec-disable-telemetry-tasks" => (
+            "Отключение задач телеметрии Windows",
+            "Деактивирует фоновые задания планировщика, отвечающие за сбор диагностических данных.",
+        ),
+        "sec-configure-defender-schedule" => (
+            "Расписание и лимит ЦП для Defender",
+            "Ограничивает нагрузку Windows Defender на процессор при фоновых проверках.",
+        ),
+        "perf-clear-ram-standby-list" => (
+            "Очистка Standby List и кэша ОЗУ",
+            "Освобождает неактивную кэшированную память Standby List.",
+        ),
+        "perf-optimize-visual-effects" => (
+            "Оптимизация визуальных эффектов Windows",
+            "Отключает лишние анимации интерфейса ради лучшей отзывчивости.",
+        ),
+        "sec-toggle-ai-recall-copilot" => (
+            "Управление фоновыми функциями Recall и Copilot",
+            "Отключает или включает компоненты Windows AI Recall и Copilot.",
+        ),
+        "sec-disable-modern-telemetry-24h2" => (
+            "Отключение телеметрии Windows 24H2",
+            "Деактивирует современные задачи диагностической телеметрии в сборках 24H2.",
+        ),
+        "perf-restore-classic-context-menu" => (
+            "Возврат классического контекстного меню",
+            "Включает привычное расширенное меню проводника Windows 10/11.",
+        ),
+        "net-configure-qos-dscp-gaming" => (
+            "Настройка игрового QoS DSCP 46",
+            "Помечает игровой трафик высоким приоритетом DSCP 46 для снижения задержек.",
+        ),
+        "net-optimize-nagle-algorithm" => (
+            "Оптимизация алгоритма Нейгла и задержки TCP",
+            "Включает TCPNoDelay для уменьшения задержки отклика в онлайн-играх.",
+        ),
+        _ => (entry.name.as_str(), entry.description.as_str()),
+    }
+}
+
 #[derive(Clone, Debug)]
 struct ConsoleLine {
     text: String,
@@ -277,7 +503,11 @@ impl ScriptRunnerView {
                     } else {
                         "Script exited with error"
                     },
-                    format!("Exit code: {}", out.exit_code),
+                    if is_ru {
+                        format!("Код выхода: {}", out.exit_code)
+                    } else {
+                        format!("Exit code: {}", out.exit_code)
+                    },
                     if ok { BadgeTone::Success } else { BadgeTone::Warning },
                 );
             } else if let Some(err) = self.exec_slot.error.take() {
@@ -304,7 +534,11 @@ impl ScriptRunnerView {
 
         let is_ru = ctx.is_ru();
         let avail = ui.available_size();
-        let left_w = (avail.x * 0.30).clamp(250.0, 340.0);
+        let total_w = avail.x.max(480.0);
+        let gap = 12.0;
+        let item_gap = ui.spacing().item_spacing.x;
+        let left_w = (total_w * 0.34).clamp(210.0, 310.0);
+        let right_w = (total_w - left_w - gap - item_gap * 2.0).max(260.0);
         let panel_h = (avail.y - 8.0).max(420.0);
 
         ui.horizontal_top(|ui| {
@@ -313,18 +547,19 @@ impl ScriptRunnerView {
                 vec2(left_w, panel_h),
                 Layout::top_down(Align::LEFT),
                 |ui| {
+                    ui.set_max_width(left_w);
                     self.render_library_pane(ui, ctx, panel_h);
                 },
             );
 
-            ui.add_space(12.0);
+            ui.add_space(gap);
 
             // Right Pane: Editor & Streaming Console
-            let right_w = ui.available_width().max(320.0);
             ui.allocate_ui_with_layout(
                 vec2(right_w, panel_h),
                 Layout::top_down(Align::LEFT),
                 |ui| {
+                    ui.set_max_width(right_w);
                     self.render_workspace_pane(ui, ctx, panel_h, is_ru);
                 },
             );
@@ -340,7 +575,9 @@ impl ScriptRunnerView {
         let mut trigger_refresh = false;
 
         glass_card(ui, theme, opts, |ui| {
-            ui.set_min_height((panel_h - 28.0).max(360.0));
+            let card_w = (panel_h - 28.0).max(360.0);
+            ui.set_max_width(ui.available_width());
+            ui.set_min_height(card_w);
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(if is_ru { "Библиотека скриптов" } else { "Script Library" })
@@ -429,7 +666,8 @@ impl ScriptRunnerView {
                     }
                     for cat in &categories {
                         let active = self.selected_category.as_deref() == Some(cat.as_str());
-                        if glass_pill_toggle(ui, theme, cat, active, None).clicked() {
+                        let cat_label = localize_script_category(cat, is_ru);
+                        if glass_pill_toggle(ui, theme, cat_label, active, None).clicked() {
                             self.selected_category = if active { None } else { Some(cat.clone()) };
                         }
                     }
@@ -450,9 +688,15 @@ impl ScriptRunnerView {
                     if q.is_empty() {
                         return true;
                     }
+                    let (loc_name, loc_desc) = localize_script_meta(s, is_ru);
                     s.name.to_lowercase().contains(&q)
                         || s.description.to_lowercase().contains(&q)
+                        || loc_name.to_lowercase().contains(&q)
+                        || loc_desc.to_lowercase().contains(&q)
                         || s.category.to_lowercase().contains(&q)
+                        || localize_script_category(&s.category, is_ru)
+                            .to_lowercase()
+                            .contains(&q)
                         || s.tags.iter().any(|t| t.to_lowercase().contains(&q))
                 })
                 .collect();
@@ -472,9 +716,11 @@ impl ScriptRunnerView {
                 return;
             }
 
+            let scroll_max = (panel_h - 140.0).max(200.0);
             ScrollArea::vertical()
                 .id_salt("script_lib_scroll")
-                .auto_shrink([false, false])
+                .max_height(scroll_max)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for entry in filtered {
                         let selected = self.selected_script_id.as_deref() == Some(entry.id.as_str());
@@ -490,33 +736,59 @@ impl ScriptRunnerView {
                         } else {
                             CardOptions::base().with_padding(10.0, 9.0)
                         };
+                        let (loc_name, loc_desc) = localize_script_meta(entry, is_ru);
+                        let risk_label = localize_script_risk(&entry.risk_level, is_ru);
                         let resp = glass_card(ui, theme, card_opts, |ui| {
                             ui.set_min_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let badge_reserve = if entry.requires_admin { 112.0 } else { 72.0 };
-                                let title_w = (ui.available_width() - badge_reserve).max(90.0);
-                                ui.add_sized(
-                                    [title_w, 20.0],
+                            let narrow_card = ui.available_width() < 260.0;
+                            if narrow_card {
+                                // Stack title on row 1 and badges on row 2 so title never hits UAC
+                                ui.add(
                                     egui::Label::new(
-                                        egui::RichText::new(&entry.name)
-                                            .font(fonts::semibold(12.3))
+                                        egui::RichText::new(loc_name)
+                                            .font(fonts::semibold(12.0))
                                             .color(theme.text_primary()),
                                     )
                                     .truncate(),
                                 );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    glass_badge(ui, theme, &entry.risk_level, risk_tone);
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
                                     if entry.requires_admin {
-                                        ui.add_space(4.0);
                                         glass_badge(ui, theme, "UAC", BadgeTone::Admin);
                                     }
+                                    glass_badge(ui, theme, risk_label, risk_tone);
                                 });
-                            });
-                            ui.add_space(2.0);
+                            } else {
+                                ui.horizontal(|ui| {
+                                    let risk_est =
+                                        (risk_label.chars().count() as f32 * 6.8 + 22.0).max(70.0);
+                                    let badge_reserve =
+                                        risk_est + if entry.requires_admin { 52.0 } else { 8.0 };
+                                    let title_w = (ui.available_width() - badge_reserve).max(60.0);
+                                    ui.add_sized(
+                                        [title_w, 20.0],
+                                        egui::Label::new(
+                                            egui::RichText::new(loc_name)
+                                                .font(fonts::semibold(12.0))
+                                                .color(theme.text_primary()),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        glass_badge(ui, theme, risk_label, risk_tone);
+                                        if entry.requires_admin {
+                                            ui.add_space(4.0);
+                                            glass_badge(ui, theme, "UAC", BadgeTone::Admin);
+                                        }
+                                    });
+                                });
+                            }
+                            ui.add_space(3.0);
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(&entry.description)
-                                        .font(fonts::regular(11.3))
+                                    egui::RichText::new(loc_desc)
+                                        .font(fonts::regular(11.0))
                                         .color(theme.text_muted()),
                                 )
                                 .wrap(),
@@ -562,12 +834,13 @@ impl ScriptRunnerView {
         {
             let theme = &*ctx.theme;
             glass_card(ui, theme, CardOptions::elevated().with_padding(14.0, 10.0), |ui| {
+                ui.set_max_width(ui.available_width());
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let title = self
                         .selected_script_meta
                         .as_ref()
-                        .map(|m| m.name.as_str())
+                        .map(|m| localize_script_meta(m, is_ru).0)
                         .unwrap_or(if is_ru {
                             "Пользовательский скрипт"
                         } else {
@@ -592,67 +865,102 @@ impl ScriptRunnerView {
                     }
                 });
                 ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    segmented_control(
-                        ui,
-                        theme,
-                        ui.id().with("script_type_seg"),
-                        &[
-                            (ScriptTypeOption::PowerShell, "PowerShell"),
-                            (ScriptTypeOption::Batch, "Batch"),
-                        ],
-                        &mut self.script_type,
-                    );
-                    ui.add_space(12.0);
-                    glass_switch(ui, theme, &mut self.dry_run);
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new("Dry-Run")
-                            .font(fonts::semibold(12.0))
-                            .color(theme.text_secondary()),
-                    );
-
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let running = self.exec_slot.in_flight;
-                        if running {
-                            if glass_button(
-                                ui,
-                                theme,
-                                if is_ru { "Остановить" } else { "Cancel" },
-                                Some(Icon::Stop),
-                                ButtonVariant::Danger,
-                            )
-                            .clicked()
-                            {
-                                cancel = true;
-                            }
-                        } else {
-                            if glass_button(
-                                ui,
-                                theme,
-                                if is_ru { "Запустить" } else { "Run" },
-                                Some(Icon::Play),
-                                ButtonVariant::Primary,
-                            )
-                            .clicked()
-                            {
-                                run_normal = true;
-                            }
-                            ui.add_space(6.0);
-                            if glass_button(
-                                ui,
-                                theme,
-                                if is_ru { "От админа" } else { "Run Elevated" },
-                                Some(Icon::Lock),
-                                ButtonVariant::Secondary,
-                            )
-                            .clicked()
-                            {
-                                run_elevated = true;
-                            }
+                let narrow_toolbar = ui.available_width() < 510.0;
+                let render_actions = |ui: &mut Ui, run_elevated: &mut bool, run_normal: &mut bool, cancel: &mut bool| {
+                    let running = self.exec_slot.in_flight;
+                    if running {
+                        if glass_button(
+                            ui,
+                            theme,
+                            if is_ru { "Остановить" } else { "Cancel" },
+                            Some(Icon::Stop),
+                            ButtonVariant::Danger,
+                        )
+                        .clicked()
+                        {
+                            *cancel = true;
                         }
+                    } else {
+                        if glass_button(
+                            ui,
+                            theme,
+                            if is_ru { "Запустить" } else { "Run" },
+                            Some(Icon::Play),
+                            ButtonVariant::Primary,
+                        )
+                        .clicked()
+                        {
+                            *run_normal = true;
+                        }
+                        if glass_button(
+                            ui,
+                            theme,
+                            if is_ru { "От админа" } else { "Run Elevated" },
+                            Some(Icon::Lock),
+                            ButtonVariant::Secondary,
+                        )
+                        .clicked()
+                        {
+                            *run_elevated = true;
+                        }
+                    }
+                };
+                if narrow_toolbar {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        segmented_control(
+                            ui,
+                            theme,
+                            ui.id().with("script_type_seg"),
+                            &[
+                                (ScriptTypeOption::PowerShell, "PowerShell"),
+                                (ScriptTypeOption::Batch, "Batch"),
+                            ],
+                            &mut self.script_type,
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new("Dry-Run")
+                                    .font(fonts::semibold(12.0))
+                                    .color(theme.text_secondary()),
+                            );
+                            ui.add_space(4.0);
+                            glass_switch(ui, theme, &mut self.dry_run);
+                        });
                     });
-                });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            render_actions(ui, &mut run_elevated, &mut run_normal, &mut cancel);
+                        });
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        segmented_control(
+                            ui,
+                            theme,
+                            ui.id().with("script_type_seg"),
+                            &[
+                                (ScriptTypeOption::PowerShell, "PowerShell"),
+                                (ScriptTypeOption::Batch, "Batch"),
+                            ],
+                            &mut self.script_type,
+                        );
+                        ui.horizontal(|ui| {
+                            glass_switch(ui, theme, &mut self.dry_run);
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new("Dry-Run")
+                                    .font(fonts::semibold(12.0))
+                                    .color(theme.text_secondary()),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            render_actions(ui, &mut run_elevated, &mut run_normal, &mut cancel);
+                        });
+                    });
+                }
             });
         }
 
@@ -677,6 +985,7 @@ impl ScriptRunnerView {
         {
             let theme = &*ctx.theme;
             glass_card(ui, theme, CardOptions::base().with_padding(14.0, 12.0), |ui| {
+                ui.set_max_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new(if is_ru {
@@ -720,6 +1029,7 @@ impl ScriptRunnerView {
                 theme,
                 CardOptions::elevated().with_padding(14.0, 12.0),
                 |ui| {
+                    ui.set_max_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(if is_ru { "Консоль вывода" } else { "Output Console" })
@@ -762,7 +1072,7 @@ impl ScriptRunnerView {
                     ui.add_space(6.0);
                     let well = egui::Frame::new()
                         .fill(theme.well_fill())
-                        .corner_radius(egui::CornerRadius::same(10))
+                        .corner_radius(egui::CornerRadius::same(6))
                         .stroke(egui::Stroke::new(1.0, theme.outer_border(GlassElevation::Base)))
                         .inner_margin(egui::Margin::same(10));
                     well.show(ui, |ui| {
@@ -851,7 +1161,7 @@ impl ScriptRunnerView {
                     let script_name = self
                         .selected_script_meta
                         .as_ref()
-                        .map(|m| m.name.as_str())
+                        .map(|m| localize_script_meta(m, is_ru).0)
                         .unwrap_or(if is_ru {
                             "Пользовательский скрипт"
                         } else {

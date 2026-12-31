@@ -27,7 +27,7 @@ export function buildStaticAnalysisSuite() {
     assert.equal(report.manifest.scripts.length, 46, 'Manifest catalogs exactly 46 scripts');
     assert.match(report.manifest.schemaVersion, /^\d+\.\d+\.\d+$/, 'schemaVersion is semver');
     assert.match(report.manifest.version, /^\d+\.\d+\.\d+$/, 'version is semver');
-    assert.equal(report.manifest.version, '2.0.0', 'Manifest version is 2.0.0');
+    assert.equal(report.manifest.version, '2.0.1', 'Manifest version is 2.0.1');
     assert.ok(report.manifest.repositoryUrl.startsWith('https://'), 'repositoryUrl is https');
     assert.ok(report.manifest.rawBaseUrl.startsWith('https://'), 'rawBaseUrl is https');
   });

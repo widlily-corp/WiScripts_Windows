@@ -414,7 +414,7 @@ impl DashboardView {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     ui.label(
                         RichText::new(&sensors_summary)
-                            .font(fonts::mono(12.5))
+                            .font(fonts::mono(12.0))
                             .color(theme.text_primary()),
                     );
                     if glass_button(
@@ -528,23 +528,40 @@ fn quick_nav_tile(
         theme,
         CardOptions::elevated().with_padding(14.0, 12.0),
         |ui| {
+            ui.set_min_height(46.0);
             ui.horizontal(|ui| {
+                let row_w = ui.available_width();
+                let icon_w = 24.0;
+                let chevron_w = 22.0;
+                let text_w = (row_w - icon_w - chevron_w - 8.0).max(60.0);
+
                 let (ic_r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                 icons::draw(ui.painter(), ic_r, icon, theme.text_secondary());
                 ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(
-                        RichText::new(title)
-                            .font(fonts::semibold(13.0))
-                            .color(theme.text_primary()),
-                    );
-                    ui.label(
-                        RichText::new(subtitle)
-                            .font(fonts::regular(11.5))
-                            .color(theme.text_muted()),
-                    );
-                });
+                ui.allocate_ui_with_layout(
+                    vec2(text_w, 42.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_max_width(text_w);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(title)
+                                    .font(fonts::semibold(13.0))
+                                    .color(theme.text_primary()),
+                            )
+                            .truncate(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(subtitle)
+                                    .font(fonts::regular(11.0))
+                                    .color(theme.text_muted()),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (ch_r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                     icons::draw(ui.painter(), ch_r, Icon::ChevronRight, theme.text_muted());

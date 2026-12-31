@@ -87,14 +87,18 @@ impl SchedulerView {
         });
     }
 
-    fn run_task(&mut self, task: ScheduledTaskItem) {
+    fn run_task(&mut self, task: ScheduledTaskItem, is_ru: bool) {
         if self.action_slot.in_flight {
             return;
         }
         let dry = self.dry_run;
         let name = task.task_name;
         let path = task.task_path;
-        self.action_label = format!("Run: {name}");
+        self.action_label = if is_ru {
+            format!("Запуск: {name}")
+        } else {
+            format!("Run: {name}")
+        };
         self.action_slot.start(move || {
             if dry {
                 let runner = backend::dry_run_runner();
@@ -388,11 +392,15 @@ impl SchedulerView {
                                                 );
                                             }
                                         });
-                                        ui.label(
-                                            egui::RichText::new(&task.task_path)
-                                                .font(fonts::mono(10.6))
-                                                .color(theme.accent_text()),
-                                        );
+                                        if !task.task_path.trim().is_empty()
+                                            && task.task_path.trim() != "\\"
+                                        {
+                                            ui.label(
+                                                egui::RichText::new(&task.task_path)
+                                                    .font(fonts::mono(10.6))
+                                                    .color(theme.accent_text()),
+                                            );
+                                        }
                                         ui.label(
                                             egui::RichText::new(&task.action_summary)
                                                 .font(fonts::regular(11.0))
@@ -434,7 +442,7 @@ impl SchedulerView {
         }
         if let Some(task) = run_req {
             if self.dry_run {
-                self.run_task(task);
+                self.run_task(task, is_ru);
             } else {
                 self.pending_run = Some(task);
             }
@@ -521,7 +529,7 @@ impl SchedulerView {
             self.pending_run = None;
         }
         if let Some(task) = confirmed_run {
-            self.run_task(task);
+            self.run_task(task, is_ru);
         }
     }
 }

@@ -2,7 +2,7 @@
 //! - Expanded WinUI 3 `settings_expander` for Appearance & Window Material
 //! - Standalone `settings_card` rows for FPS pacing, privileges, reset, and About (CrystalDiskInfo credit)
 
-use egui::{vec2, RichText, Ui};
+use egui::{vec2, Align, Layout, RichText, Ui};
 
 use crate::backend;
 use crate::dwm::BackdropMode;
@@ -254,30 +254,65 @@ impl SettingsView {
                 "Smoothness and FPS"
             },
             &format!(
-                "{} {} FPS  {} {} FPS",
+                "{} {} FPS  |  {} {} FPS",
                 if ru { "Активно" } else { "Active" },
                 ctx.settings.target_fps_active,
                 if ru { "Простой" } else { "Idle" },
                 ctx.settings.target_fps_idle
             ),
             |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    let mut active = ctx.settings.target_fps_active as f32;
-                    if glass_slider(ui, &theme, &mut active, 30.0..=144.0, 110.0).changed() {
-                        ctx.settings.target_fps_active = active.round().clamp(30.0, 144.0) as u32;
-                        ctx.mark_settings_dirty();
-                    }
-                    let mut hud = ctx.settings.show_perf_hud;
-                    ui.label(
-                        RichText::new("HUD")
-                            .font(fonts::regular(12.0))
-                            .color(theme.text_secondary()),
-                    );
-                    if glass_switch(ui, &theme, &mut hud).changed() {
-                        ctx.settings.show_perf_hud = hud;
-                        ctx.mark_settings_dirty();
-                    }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let mut hud = ctx.settings.show_perf_hud;
+                        if glass_switch(ui, &theme, &mut hud).changed() {
+                            ctx.settings.show_perf_hud = hud;
+                            ctx.mark_settings_dirty();
+                        }
+                        ui.label(
+                            RichText::new("HUD")
+                                .font(fonts::regular(12.0))
+                                .color(theme.text_secondary()),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(
+                            RichText::new(format!("{} FPS", ctx.settings.target_fps_active))
+                                .font(fonts::mono(11.5))
+                                .color(theme.text_primary()),
+                        );
+                        let mut active = ctx.settings.target_fps_active as f32;
+                        if glass_slider(ui, &theme, &mut active, 30.0..=144.0, 110.0).changed() {
+                            ctx.settings.target_fps_active =
+                                active.round().clamp(30.0, 144.0) as u32;
+                            ctx.mark_settings_dirty();
+                        }
+                        ui.label(
+                            RichText::new(if ru { "Активно" } else { "Active" })
+                                .font(fonts::regular(11.5))
+                                .color(theme.text_muted()),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(
+                            RichText::new(format!("{} FPS", ctx.settings.target_fps_idle))
+                                .font(fonts::mono(11.5))
+                                .color(theme.text_primary()),
+                        );
+                        let mut idle = ctx.settings.target_fps_idle as f32;
+                        if glass_slider(ui, &theme, &mut idle, 5.0..=30.0, 110.0).changed() {
+                            ctx.settings.target_fps_idle = idle.round().clamp(5.0, 30.0) as u32;
+                            ctx.mark_settings_dirty();
+                        }
+                        ui.label(
+                            RichText::new(if ru { "Простой" } else { "Idle" })
+                                .font(fonts::regular(11.5))
+                                .color(theme.text_muted()),
+                        );
+                    });
                 });
             },
         );

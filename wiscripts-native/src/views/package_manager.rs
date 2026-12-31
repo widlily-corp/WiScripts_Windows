@@ -105,7 +105,11 @@ impl PackageManagerView {
         }
         let app = ctx.event_handle();
         let dry = self.dry_run;
-        self.action_label = format!("Install: {name}");
+        self.action_label = if ctx.is_ru() {
+            format!("Установка: {name}")
+        } else {
+            format!("Install: {name}")
+        };
         self.last_progress = None;
         self.seen_event_count = ctx.recent_events.len();
         self.action_slot.start(move || {
@@ -125,7 +129,11 @@ impl PackageManagerView {
         }
         let app = ctx.event_handle();
         let dry = self.dry_run;
-        self.action_label = format!("Update: {name}");
+        self.action_label = if ctx.is_ru() {
+            format!("Обновление: {name}")
+        } else {
+            format!("Update: {name}")
+        };
         self.last_progress = None;
         self.seen_event_count = ctx.recent_events.len();
         self.action_slot.start(move || {
@@ -146,7 +154,11 @@ impl PackageManagerView {
         let app = ctx.event_handle();
         let dry = self.dry_run;
         let full_name = uwp.package_full_name.clone();
-        self.action_label = format!("Remove UWP: {}", uwp.name);
+        self.action_label = if ctx.is_ru() {
+            format!("Удаление UWP: {}", uwp.name)
+        } else {
+            format!("Remove UWP: {}", uwp.name)
+        };
         self.last_progress = None;
         self.seen_event_count = ctx.recent_events.len();
         self.action_slot.start(move || {
@@ -209,7 +221,11 @@ impl PackageManagerView {
                     } else {
                         "Operation finished with warnings"
                     },
-                    format!("{label} ({} ms)", summary.total_duration_ms),
+                    format!(
+                        "{label} ({} {})",
+                        summary.total_duration_ms,
+                        if is_ru { "мс" } else { "ms" }
+                    ),
                     if summary.success { BadgeTone::Success } else { BadgeTone::Warning },
                 );
                 if matches!(self.mode, PackageMode::Uwp) && summary.success {
@@ -363,13 +379,13 @@ impl PackageManagerView {
         let theme = &*ctx.theme;
         glass_card(ui, theme, CardOptions::elevated().with_padding(14.0, 14.0), |ui| {
             ui.horizontal(|ui| {
-                let sw = (ui.available_width() - 126.0).max(160.0);
+                let sw = (ui.available_width() - 134.0).max(160.0);
                 let resp = glass_search_input(
                     ui,
                     theme,
                     &mut self.winget_query,
                     if is_ru {
-                        "Поиск пакетов winget (например: 7zip, vscode, vlc)..."
+                        "Поиск пакетов winget (7zip, vscode, vlc)..."
                     } else {
                         "Search winget packages (e.g. 7zip, vscode, vlc)..."
                     },
@@ -379,6 +395,7 @@ impl PackageManagerView {
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     do_search = true;
                 }
+                ui.add_space(8.0);
                 if glass_button_enabled(
                     ui,
                     theme,
@@ -433,46 +450,101 @@ impl PackageManagerView {
                 return;
             }
 
+            let weights = [0.30_f32, 0.30, 0.14, 0.26];
             glass_table_header(
                 ui,
                 theme,
                 &[
-                    (if is_ru { "Название" } else { "Name" }, 0.30),
-                    ("ID", 0.30),
-                    (if is_ru { "Версия" } else { "Version" }, 0.14),
-                    (if is_ru { "Действия" } else { "Actions" }, 0.26),
+                    (if is_ru { "Название" } else { "Name" }, weights[0]),
+                    ("ID", weights[1]),
+                    (if is_ru { "Версия" } else { "Version" }, weights[2]),
+                    (if is_ru { "Действия" } else { "Actions" }, weights[3]),
                 ],
             );
             ui.add_space(6.0);
 
             let busy = self.action_slot.in_flight;
+            let row_h = 52.0;
             ScrollArea::vertical()
                 .id_salt("winget_results_scroll")
-                .auto_shrink([false, false])
+                .auto_shrink([false, true])
+                .max_height((ui.available_height() - 8.0).max(200.0))
                 .show(ui, |ui| {
                     for (idx, pkg) in pkgs.iter().enumerate() {
-                        glass_list_row(ui, theme, idx, 48.0, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.set_min_width(ui.available_width() * 0.62);
-                                    ui.label(
-                                        egui::RichText::new(&pkg.name)
-                                            .font(fonts::semibold(13.0))
-                                            .color(theme.text_primary()),
-                                    );
-                                    ui.horizontal(|ui| {
-                                        ui.label(
+                        glass_list_row(ui, theme, idx, row_h - 6.0, |ui| {
+                            let row_w = ui.available_width();
+                            let (full_rect, _) =
+                                ui.allocate_exact_size(egui::vec2(row_w, 36.0), egui::Sense::hover());
+                            let gap = 8.0;
+                            let total_gaps = gap * 3.0;
+                            let usable = (full_rect.width() - total_gaps).max(100.0);
+                            let mut x = full_rect.left();
+                            let col_rects: [egui::Rect; 4] = std::array::from_fn(|i| {
+                                let w = usable * weights[i];
+                                let r = egui::Rect::from_min_size(
+                                    egui::pos2(x, full_rect.top()),
+                                    egui::vec2(w, full_rect.height()),
+                                );
+                                x += w + gap;
+                                r
+                            });
+
+                            // Col 0: Name
+                            ui.allocate_new_ui(
+                                egui::UiBuilder::new()
+                                    .max_rect(col_rects[0])
+                                    .layout(Layout::left_to_right(Align::Center)),
+                                |ui| {
+                                    ui.set_clip_rect(col_rects[0]);
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(&pkg.name)
+                                                .font(fonts::semibold(13.0))
+                                                .color(theme.text_primary()),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&pkg.name);
+                                },
+                            );
+
+                            // Col 1: ID
+                            ui.allocate_new_ui(
+                                egui::UiBuilder::new()
+                                    .max_rect(col_rects[1])
+                                    .layout(Layout::left_to_right(Align::Center)),
+                                |ui| {
+                                    ui.set_clip_rect(col_rects[1]);
+                                    ui.add(
+                                        egui::Label::new(
                                             egui::RichText::new(&pkg.id)
                                                 .font(fonts::mono(11.0))
                                                 .color(theme.text_muted()),
-                                        );
-                                        glass_badge(ui, theme, &pkg.version, BadgeTone::Info);
-                                        if !pkg.source.is_empty() {
-                                            glass_badge(ui, theme, &pkg.source, BadgeTone::Neutral);
-                                        }
-                                    });
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&pkg.id);
+                                },
+                            );
+
+                            // Col 2: Version
+                            ui.allocate_new_ui(
+                                egui::UiBuilder::new()
+                                    .max_rect(col_rects[2])
+                                    .layout(Layout::left_to_right(Align::Center)),
+                                |ui| {
+                                    ui.set_clip_rect(col_rects[2]);
+                                    glass_badge(ui, theme, &pkg.version, BadgeTone::Info);
+                                },
+                            );
+
+                            // Col 3: Actions
+                            ui.allocate_new_ui(
+                                egui::UiBuilder::new()
+                                    .max_rect(col_rects[3])
+                                    .layout(Layout::right_to_left(Align::Center)),
+                                |ui| {
+                                    ui.set_clip_rect(col_rects[3]);
                                     if glass_button_enabled(
                                         ui,
                                         theme,
@@ -485,6 +557,7 @@ impl PackageManagerView {
                                     {
                                         pending_update = Some((pkg.id.clone(), pkg.name.clone()));
                                     }
+                                    ui.add_space(6.0);
                                     if glass_button_enabled(
                                         ui,
                                         theme,
@@ -497,8 +570,8 @@ impl PackageManagerView {
                                     {
                                         pending_install = Some((pkg.id.clone(), pkg.name.clone()));
                                     }
-                                });
-                            });
+                                },
+                            );
                         });
                         ui.add_space(4.0);
                     }

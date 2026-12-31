@@ -4248,7 +4248,7 @@ dependencies = [
 
 [[package]]
 name = "wiscripts_native"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "base64 0.22.1",
  "bytemuck",
@@ -4271,7 +4271,7 @@ dependencies = [
 
 [[package]]
 name = "wiscripts_windows"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "blake3",
  "dirs",

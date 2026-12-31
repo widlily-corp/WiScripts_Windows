@@ -162,9 +162,9 @@ impl DnsContextView {
                 BadgeTone::Warning,
                 if ru { "Требуются права администратора" } else { "Administrator Required" },
                 if ru {
-                    "Для смены DNS нужен запуск от администратора или режим Dry-run. Контекстное меню работает без UAC."
+                    "Для смены DNS нужен запуск от администратора или режим Dry-Run. Контекстное меню работает без UAC."
                 } else {
-                    "Changing DNS requires elevation or Dry-run preview. Context menu uses HKCU without UAC."
+                    "Changing DNS requires elevation or Dry-Run preview. Context menu uses HKCU without UAC."
                 },
                 Some(if ru { "Повысить права" } else { "Relaunch Admin" }),
             ) {
@@ -192,7 +192,7 @@ impl DnsContextView {
                 glass_switch(ui, &theme, &mut self.dry_run);
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Dry-run")
+                    RichText::new("Dry-Run")
                         .font(fonts::semibold(12.0))
                         .color(theme.text_secondary()),
                 );
@@ -210,18 +210,7 @@ impl DnsContextView {
                 &title,
                 if ru { preset.desc_ru } else { preset.desc_en },
                 |ui| {
-                    ui.horizontal(|ui| {
-                        glass_badge(
-                            ui,
-                            &theme,
-                            if ru { preset.tag_ru } else { preset.tag_en },
-                            if is_active {
-                                BadgeTone::Success
-                            } else {
-                                BadgeTone::Neutral
-                            },
-                        );
-                        ui.add_space(6.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let btn_text = if is_active {
                             if ru { "Применён" } else { "Applied" }
                         } else if self.dry_run {
@@ -231,7 +220,7 @@ impl DnsContextView {
                         } else {
                             "Apply"
                         };
-                        glass_button_enabled(
+                        let clicked = glass_button_enabled(
                             ui,
                             &theme,
                             btn_text,
@@ -243,7 +232,19 @@ impl DnsContextView {
                             },
                             !self.dns_slot.in_flight && (ctx.is_elevated || self.dry_run),
                         )
-                        .clicked()
+                        .clicked();
+                        ui.add_space(8.0);
+                        glass_badge(
+                            ui,
+                            &theme,
+                            if ru { preset.tag_ru } else { preset.tag_en },
+                            if is_active {
+                                BadgeTone::Success
+                            } else {
+                                BadgeTone::Neutral
+                            },
+                        );
+                        clicked
                     })
                     .inner
                 },
@@ -533,7 +534,7 @@ impl DnsContextView {
                     BadgeTone::Danger
                 };
                 let mode = if outcome.summary.is_dry_run {
-                    " (Dry-run)"
+                    " (Dry-Run)"
                 } else {
                     ""
                 };
@@ -563,7 +564,7 @@ impl DnsContextView {
                     ctx.toast(
                         if ru { "Контекстное меню" } else { "Context Menu" },
                         if summary.is_dry_run {
-                            if ru { "Предпросмотр выполнен" } else { "Dry-run preview completed" }
+                            if ru { "Предпросмотр выполнен" } else { "Dry-Run preview completed" }
                         } else if ru {
                             "Обновлено! Перезапустите Проводник при необходимости."
                         } else {

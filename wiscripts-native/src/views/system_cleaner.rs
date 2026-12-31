@@ -119,18 +119,21 @@ impl SystemCleanerView {
         }
 
         // Unified Pure Mica KPI strip
-        let hero_val = format_bytes(total_reclaimable);
-        let sel_val = format_bytes(selected_bytes);
+        let hero_val = format_bytes(total_reclaimable, ru);
+        let sel_val = format_bytes(selected_bytes, ru);
         let sel_sub = if ru {
-            format!("{selected_files} файлов выбрано")
+            format!(
+                "{selected_files} {} выбрано",
+                plural_files(selected_files)
+            )
         } else {
             format!("{selected_files} files selected")
         };
-        let shd_val = format_bytes(total_shd_bytes);
+        let shd_val = format_bytes(total_shd_bytes, ru);
         let last_val = self
             .last_summary
             .as_ref()
-            .map(|s| format_bytes(s.bytes_freed))
+            .map(|s| format_bytes(s.bytes_freed, ru))
             .unwrap_or_else(|| "—".to_string());
         let last_sub = self
             .last_summary
@@ -211,9 +214,9 @@ impl SystemCleanerView {
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let clean_label = if ru {
-                    format!("Очистить выбранное ({})", format_bytes(selected_bytes))
+                    format!("Очистить выбранное ({})", format_bytes(selected_bytes, ru))
                 } else {
-                    format!("Clean selected ({})", format_bytes(selected_bytes))
+                    format!("Clean selected ({})", format_bytes(selected_bytes, ru))
                 };
                 if glass_button_enabled(
                     ui,
@@ -252,7 +255,7 @@ impl SystemCleanerView {
                     &theme,
                     if ru { "Выбрать все" } else { "Select all" },
                     None,
-                    ButtonVariant::Ghost,
+                    ButtonVariant::Secondary,
                 )
                 .clicked()
                 {
@@ -276,7 +279,7 @@ impl SystemCleanerView {
                     &theme,
                     if ru { "Снять все" } else { "Clear" },
                     None,
-                    ButtonVariant::Ghost,
+                    ButtonVariant::Secondary,
                 )
                 .clicked()
                 {
@@ -287,7 +290,7 @@ impl SystemCleanerView {
                 glass_switch(ui, &theme, &mut self.dry_run);
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Dry-run")
+                    RichText::new("Dry-Run")
                         .font(fonts::semibold(12.0))
                         .color(theme.text_secondary()),
                 );
@@ -305,13 +308,17 @@ impl SystemCleanerView {
         if let Some(ref res) = self.scan_slot.data.clone() {
             for cat in &res.categories {
                 let mut enabled = self.selected_categories.contains(&cat.id);
-                let size_txt = format_bytes(cat.total_size_bytes);
-                let desc = format!(
-                    "{} ({} {})",
-                    localize_category_desc(&cat.id, &cat.description, ru),
-                    cat.file_count,
-                    if ru { "файлов" } else { "files" }
-                );
+                let size_txt = format_bytes(cat.total_size_bytes, ru);
+                let desc = if ru {
+                    format!(
+                        "{} ({} {})",
+                        localize_category_desc(&cat.id, &cat.description, ru),
+                        cat.file_count,
+                        plural_files(cat.file_count)
+                    )
+                } else {
+                    format!("{} ({} files)", cat.description, cat.file_count)
+                };
                 let (_, changed) = settings_card(
                     ui,
                     &theme,
@@ -377,18 +384,22 @@ impl SystemCleanerView {
                     _ => BadgeTone::Warning,
                 };
                 let desc = if entry.exists {
-                    format!(
-                        "{} ({} {})",
-                        entry.path,
-                        entry.file_count,
-                        if ru { "файлов" } else { "files" }
-                    )
+                    if ru {
+                        format!(
+                            "{} ({} {})",
+                            entry.path,
+                            entry.file_count,
+                            plural_files(entry.file_count)
+                        )
+                    } else {
+                        format!("{} ({} files)", entry.path, entry.file_count)
+                    }
                 } else if ru {
                     "Каталог отсутствует".to_string()
                 } else {
                     "Directory not found".to_string()
                 };
-                let size_txt = format_bytes(entry.size_bytes);
+                let size_txt = format_bytes(entry.size_bytes, ru);
                 let (_, changed) = settings_card(
                     ui,
                     &theme,
@@ -462,14 +473,15 @@ impl SystemCleanerView {
                             ui.label(
                                 RichText::new(if ru {
                                     format!(
-                                        "{}   {} файлов",
-                                        format_bytes(confirm.estimated_bytes),
-                                        confirm.estimated_files
+                                        "{}   {} {}",
+                                        format_bytes(confirm.estimated_bytes, ru),
+                                        confirm.estimated_files,
+                                        plural_files(confirm.estimated_files)
                                     )
                                 } else {
                                     format!(
                                         "{}   {} files",
-                                        format_bytes(confirm.estimated_bytes),
+                                        format_bytes(confirm.estimated_bytes, ru),
                                         confirm.estimated_files
                                     )
                                 })
@@ -501,9 +513,9 @@ impl SystemCleanerView {
                         fluent_checkbox(ui, &theme, &mut self.dry_run);
                         ui.label(
                             RichText::new(if ru {
-                                "Режим Dry-run (только предпросмотр без удаления)"
+                                "Режим Dry-Run (только предпросмотр без удаления)"
                             } else {
-                                "Dry-run mode (preview only, delete nothing)"
+                                "Dry-Run mode (preview only, delete nothing)"
                             })
                             .font(fonts::regular(12.0))
                             .color(theme.text_secondary()),
@@ -564,24 +576,25 @@ impl SystemCleanerView {
             if self.dry_run {
                 ctx.toast(
                     if ru {
-                        "Очистка (Dry-run)"
+                        "Очистка (Dry-Run)"
                     } else {
-                        "Cleanup (Dry-run)"
+                        "Cleanup (Dry-Run)"
                     },
                     if ru {
                         format!(
-                            "Предпросмотр: {} категорий, {} кэшей шейдеров, ~{} ({} файлов). Ничего не удалено.",
+                            "Предпросмотр: {} категорий, {} кэшей шейдеров, ~{} ({} {}). Ничего не удалено.",
                             job.system_ids.len(),
                             job.shader_ids.len(),
-                            format_bytes(job.estimated_bytes),
-                            job.estimated_files
+                            format_bytes(job.estimated_bytes, ru),
+                            job.estimated_files,
+                            plural_files(job.estimated_files)
                         )
                     } else {
                         format!(
                             "Preview: {} categories, {} shader caches, ~{} ({} files). Nothing deleted.",
                             job.system_ids.len(),
                             job.shader_ids.len(),
-                            format_bytes(job.estimated_bytes),
+                            format_bytes(job.estimated_bytes, ru),
                             job.estimated_files
                         )
                     },
@@ -693,14 +706,14 @@ impl SystemCleanerView {
                     if ru {
                         format!(
                             "Освобождено {}   удалено {}   пропущено {}",
-                            format_bytes(s.bytes_freed),
+                            format_bytes(s.bytes_freed, ru),
                             s.files_removed,
                             s.skipped_locked
                         )
                     } else {
                         format!(
                             "Freed {}   removed {}   skipped {}",
-                            format_bytes(s.bytes_freed),
+                            format_bytes(s.bytes_freed, ru),
                             s.files_removed,
                             s.skipped_locked
                         )
@@ -792,12 +805,36 @@ fn localize_category_desc<'a>(id: &str, fallback: &'a str, ru: bool) -> &'a str 
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
+fn plural_files(n: u64) -> &'static str {
+    let m100 = n % 100;
+    let m10 = n % 10;
+    if (11..=14).contains(&m100) {
+        "файлов"
+    } else if m10 == 1 {
+        "файл"
+    } else if (2..=4).contains(&m10) {
+        "файла"
+    } else {
+        "файлов"
+    }
+}
+
+fn format_bytes(bytes: u64, ru: bool) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
     let b = bytes as f64;
-    if b >= GB {
+    if ru {
+        if b >= GB {
+            format!("{:.2} ГБ", b / GB)
+        } else if b >= MB {
+            format!("{:.1} МБ", b / MB)
+        } else if b >= KB {
+            format!("{:.0} КБ", b / KB)
+        } else {
+            format!("{bytes} Б")
+        }
+    } else if b >= GB {
         format!("{:.2} GB", b / GB)
     } else if b >= MB {
         format!("{:.1} MB", b / MB)

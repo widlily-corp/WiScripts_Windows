@@ -170,24 +170,16 @@ impl DriverBackupView {
                 .font(fonts::regular(12.5))
                 .color(ctx.theme.text_secondary()),
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                widgets::glass_badge(
-                    ui,
-                    ctx.theme,
-                    if ctx.is_elevated {
-                        if ru { "АДМИНИСТРАТОР" } else { "ADMIN" }
-                    } else if ru {
-                        "ОБЫЧНЫЙ РЕЖИМ"
-                    } else {
-                        "STANDARD"
-                    },
-                    if ctx.is_elevated {
-                        BadgeTone::Info
-                    } else {
-                        BadgeTone::Warning
-                    },
-                );
-            });
+            if ctx.is_elevated {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    widgets::glass_badge(
+                        ui,
+                        ctx.theme,
+                        if ru { "Администратор" } else { "Admin" },
+                        BadgeTone::Info,
+                    );
+                });
+            }
         });
 
         ui.add_space(10.0);
@@ -224,44 +216,49 @@ impl DriverBackupView {
         let mut start_backup = false;
         let mut open_folder = false;
 
-        // Destination folder SettingsCard
-        widgets::settings_card(
-            ui,
-            ctx.theme,
-            Icon::Folder,
-            if ru {
-                "Каталог назначения"
-            } else {
-                "Destination Folder"
-            },
-            if ru {
-                "Создаётся автоматически, если папка ещё не существует"
-            } else {
-                "Created automatically if the directory does not exist"
-            },
-            |ui| {
-                if widgets::glass_button_enabled(
-                    ui,
-                    ctx.theme,
-                    if ru { "Открыть папку" } else { "Open Folder" },
-                    Some(Icon::Folder),
-                    ButtonVariant::Secondary,
-                    dir_valid,
-                )
-                .clicked()
-                {
-                    open_folder = true;
-                }
-            },
-        );
-        ui.add_space(6.0);
-
-        // Path editor bar on clean Mica card
+        // Destination folder merged cleanly into one card with input + quick presets
         widgets::glass_card(
             ui,
             ctx.theme,
-            CardOptions::elevated().with_padding(16.0, 12.0),
+            CardOptions::elevated().with_padding(18.0, 14.0),
             |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            egui::RichText::new(if ru {
+                                "Каталог назначения"
+                            } else {
+                                "Destination Folder"
+                            })
+                            .font(fonts::semibold(14.0))
+                            .color(ctx.theme.text_primary()),
+                        );
+                        ui.label(
+                            egui::RichText::new(if ru {
+                                "Создаётся автоматически, если папка ещё не существует"
+                            } else {
+                                "Created automatically if the directory does not exist"
+                            })
+                            .font(fonts::regular(12.0))
+                            .color(ctx.theme.text_secondary()),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::glass_button_enabled(
+                            ui,
+                            ctx.theme,
+                            if ru { "Открыть папку" } else { "Open Folder" },
+                            Some(Icon::Folder),
+                            ButtonVariant::Secondary,
+                            dir_valid,
+                        )
+                        .clicked()
+                        {
+                            open_folder = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let input_w = ui.available_width().max(220.0);
                     ui.scope(|ui| {
@@ -300,9 +297,10 @@ impl DriverBackupView {
                         widgets::glass_badge(
                             ui,
                             ctx.theme,
-                            if ru { "НЕКОРРЕКТНО" } else { "INVALID" },
+                            if ru { "Некорректно" } else { "Invalid" },
                             BadgeTone::Danger,
                         );
+                        ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new(err.to_string())
                                 .font(fonts::regular(12.0))
@@ -547,20 +545,18 @@ impl DriverBackupView {
                         };
                         if !out_text.is_empty() {
                             ui.add_space(8.0);
-                            egui::ScrollArea::vertical()
-                                .id_salt("driver_backup_stdout")
-                                .max_height(120.0)
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new(out_text)
-                                            .font(fonts::mono(11.2))
-                                            .color(if act.output.exit_code == 0 {
-                                                ctx.theme.text_secondary()
-                                            } else {
-                                                ctx.theme.danger()
-                                            }),
-                                    );
-                                });
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(out_text)
+                                        .font(fonts::mono(11.2))
+                                        .color(if act.output.exit_code == 0 {
+                                            ctx.theme.text_secondary()
+                                        } else {
+                                            ctx.theme.danger()
+                                        }),
+                                )
+                                .wrap(),
+                            );
                         }
                     }
                 }

@@ -217,8 +217,9 @@ impl<'a> IconCanvas<'a> {
 
     #[inline]
     fn dot(&self, cx: f32, cy: f32, r: f32) {
+        let radius = (r * self.scale).max(self.stroke.width * 0.56);
         self.p
-            .circle_filled(self.pt(cx, cy), (r * self.scale).max(0.9), self.stroke.color);
+            .circle_filled(self.pt(cx, cy), radius, self.stroke.color);
     }
 
     #[inline]
@@ -485,8 +486,8 @@ pub fn draw_stroke(
             }
         }
         Icon::Search => {
-            c.circle(10.8, 10.8, 6.8);
-            c.line(15.8, 15.8, 21.0, 21.0);
+            c.circle(10.3, 10.3, 6.8);
+            c.line(15.3, 15.3, 20.5, 20.5);
         }
         Icon::Memory => {
             c.rect(2.5, 7.0, 19.0, 10.0, 1.8);

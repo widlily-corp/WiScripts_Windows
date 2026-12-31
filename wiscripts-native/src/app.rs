@@ -661,11 +661,18 @@ impl WiScriptsNativeApp {
         );
         if let Some(snap) = &self.latest_metrics {
             if let Some(secs) = snap.uptime_secs {
-                let mins = secs / 60;
-                let hrs = mins / 60;
-                let rem = mins % 60;
+                let total_mins = secs / 60;
+                let days = total_mins / (60 * 24);
+                let hrs = (total_mins / 60) % 24;
+                let rem = total_mins % 60;
                 let uptime_txt = if matches!(self.lang, Lang::Ru) {
-                    format!("Аптайм {hrs} ч {rem} м")
+                    if days > 0 {
+                        format!("Аптайм {days} д {hrs} ч {rem} м")
+                    } else {
+                        format!("Аптайм {hrs} ч {rem} м")
+                    }
+                } else if days > 0 {
+                    format!("Uptime {days}d {hrs}h {rem}m")
                 } else {
                     format!("Uptime {hrs}h {rem}m")
                 };
@@ -883,23 +890,18 @@ impl eframe::App for WiScriptsNativeApp {
                                     let sec_title = nav::section_label(sec, self.lang);
                                     page_title_bar(ui, &self.theme, sec_title, None, |ui| {
                                         let lbl = if matches!(self.lang, Lang::Ru) {
-                                            "Поиск"
+                                            "Поиск  Ctrl+K"
                                         } else {
-                                            "Search"
+                                            "Search  Ctrl+K"
                                         };
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    egui::RichText::new(format!("{lbl}  Ctrl+K"))
-                                                        .font(fonts::regular(12.0))
-                                                        .color(self.theme.text_secondary()),
-                                                )
-                                                .fill(self.theme.button_fill())
-                                                .stroke(Stroke::new(1.0, self.theme.button_border()))
-                                                .corner_radius(CornerRadius::same(4)),
-                                            )
-                                            .on_hover_cursor(CursorIcon::PointingHand)
-                                            .clicked()
+                                        if crate::widgets::glass_button(
+                                            ui,
+                                            &self.theme,
+                                            lbl,
+                                            Some(crate::icons::Icon::Search),
+                                            crate::widgets::ButtonVariant::Secondary,
+                                        )
+                                        .clicked()
                                         {
                                             self.palette.open();
                                         }

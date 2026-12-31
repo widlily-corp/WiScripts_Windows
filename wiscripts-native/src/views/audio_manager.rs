@@ -124,24 +124,23 @@ impl AudioManagerView {
         };
 
         settings_card(ui, theme, Icon::Volume, &dev.name, &state_desc, |ui| {
-            if dev.is_default {
-                glass_badge(
+            // Note: settings_card renders right controls in RTL (rightmost element FIRST).
+            if !dev.is_default && dev.state == DeviceState::Active {
+                if glass_button_enabled(
                     ui,
                     theme,
-                    if ru { "По умолчанию" } else { "Default" },
-                    BadgeTone::Success,
-                );
-            }
-            if dev.is_default_communications {
-                glass_badge(
-                    ui,
-                    theme,
-                    if ru { "Связь" } else { "Comm." },
-                    BadgeTone::Info,
-                );
+                    if ru { "По умолчанию" } else { "Set default" },
+                    Some(Icon::Check),
+                    ButtonVariant::Secondary,
+                    !busy,
+                )
+                .clicked()
+                {
+                    set_default = true;
+                }
+                ui.add_space(8.0);
             }
             if dev.state == DeviceState::Active {
-                ui.add_space(6.0);
                 ui.allocate_ui(Vec2::new(96.0, 6.0), |ui| {
                     progress_bar(
                         ui,
@@ -155,21 +154,29 @@ impl AudioManagerView {
                         }),
                     );
                 });
-            }
-            if !dev.is_default && dev.state == DeviceState::Active {
                 ui.add_space(8.0);
-                if glass_button_enabled(
+            }
+            if dev.is_default_communications {
+                glass_badge(
                     ui,
                     theme,
-                    if ru { "По умолчанию" } else { "Set default" },
-                    Some(Icon::Check),
-                    ButtonVariant::Secondary,
-                    !busy,
+                    if ru { "Для связи" } else { "Comm." },
+                    BadgeTone::Info,
                 )
-                .clicked()
-                {
-                    set_default = true;
-                }
+                .on_hover_text(if ru {
+                    "Устройство связи по умолчанию"
+                } else {
+                    "Default communications device"
+                });
+                ui.add_space(6.0);
+            }
+            if dev.is_default {
+                glass_badge(
+                    ui,
+                    theme,
+                    if ru { "По умолчанию" } else { "Default" },
+                    BadgeTone::Success,
+                );
             }
         });
         set_default
@@ -357,10 +364,13 @@ impl AudioManagerView {
                                     .unwrap_or_default();
 
                                 for (i, s) in sessions.iter().enumerate() {
-                                    glass_list_row(ui, &theme, i, 54.0, |ui| {
+                                    glass_list_row(ui, &theme, i, 60.0, |ui| {
+                                        let combo_w = (ui.available_width() * 0.42).clamp(150.0, 260.0);
                                         ui.horizontal(|ui| {
                                             ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 4.0;
                                                 ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 8.0;
                                                     ui.label(
                                                         RichText::new(&s.name)
                                                             .font(fonts::semibold(13.0))
@@ -391,7 +401,7 @@ impl AudioManagerView {
                                                     let mut selected_id = s.device_id.clone();
                                                     ComboBox::from_id_salt(("audio_route", &s.session_id))
                                                         .selected_text(current_name)
-                                                        .width(240.0)
+                                                        .width(combo_w)
                                                         .show_ui(ui, |ui| {
                                                             for d in choices {
                                                                 if ui
@@ -430,11 +440,15 @@ impl AudioManagerView {
                                                     .or_insert(s.volume);
                                                 let mut vol_pct = (*vol_entry * 100.0).clamp(0.0, 100.0);
 
-                                                ui.label(
-                                                    RichText::new(format!("{vol_pct:.0}%"))
-                                                        .font(fonts::mono(12.0))
-                                                        .color(theme.text_secondary()),
+                                                ui.add_sized(
+                                                    Vec2::new(40.0, 20.0),
+                                                    egui::Label::new(
+                                                        RichText::new(format!("{vol_pct:.0}%"))
+                                                            .font(fonts::mono(11.5))
+                                                            .color(theme.text_secondary()),
+                                                    ),
                                                 );
+                                                ui.add_space(8.0);
                                                 let sl_resp = glass_slider(
                                                     ui,
                                                     &theme,
@@ -456,6 +470,7 @@ impl AudioManagerView {
                                                             .map_err(|e| e.to_string())
                                                     });
                                                 }
+                                                ui.add_space(8.0);
 
                                                 let mute_tip = if s.is_muted {
                                                     if ru { "Включить звук" } else { "Unmute" }

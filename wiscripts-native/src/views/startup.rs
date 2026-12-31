@@ -85,7 +85,7 @@ impl StartupView {
         });
     }
 
-    fn remove_item(&mut self, item: StartupItem) {
+    fn remove_item(&mut self, item: StartupItem, is_ru: bool) {
         if self.action_slot.in_flight {
             return;
         }
@@ -93,7 +93,11 @@ impl StartupView {
         let id = item.id.clone();
         let value_name = item.value_name.clone();
         let location = item.location.clone();
-        self.action_label = format!("Delete: {}", item.name);
+        self.action_label = if is_ru {
+            format!("Удаление: {}", item.name)
+        } else {
+            format!("Delete: {}", item.name)
+        };
         self.action_slot.start(move || {
             if dry {
                 let runner = backend::dry_run_runner();
@@ -509,7 +513,7 @@ impl StartupView {
             self.pending_remove = None;
         }
         if let Some(item) = confirmed {
-            self.remove_item(item);
+            self.remove_item(item, is_ru);
         }
     }
 }

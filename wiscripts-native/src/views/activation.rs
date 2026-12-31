@@ -221,6 +221,7 @@ impl ActivationView {
                 .color(ctx.theme.text_secondary()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
                 widgets::glass_badge(
                     ui,
                     ctx.theme,
@@ -232,6 +233,7 @@ impl ActivationView {
                     },
                 );
                 if self.run_slot.in_flight {
+                    ui.add_space(6.0);
                     ui.add(egui::Spinner::new().color(ctx.theme.accent));
                 }
             });
@@ -239,18 +241,26 @@ impl ActivationView {
 
         ui.add_space(10.0);
 
-        // Compact WinUI 3 InfoBar warning
-        widgets::fluent_info_bar(
-            ui,
-            ctx.theme,
-            BadgeTone::Warning,
-            if ru { "Внимание" } else { "Notice" },
-            if ru {
-                "Загружает и выполняет удалённый PowerShell-скрипт https://get.activated.win. Используйте только на собственных устройствах."
-            } else {
-                "Downloads and runs a remote PowerShell script from https://get.activated.win. Use only on devices you own."
+        // Compact WinUI 3 InfoBar warning (stretched full width to match InfoBar below)
+        let warn_msg = if ru {
+            "Загружает и выполняет удалённый PowerShell-скрипт https://get.activated.win. Используйте только на собственных устройствах."
+        } else {
+            "Downloads and runs a remote PowerShell script from https://get.activated.win. Use only on devices you own."
+        };
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), 0.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_min_width(ui.available_width());
+                widgets::fluent_info_bar(
+                    ui,
+                    ctx.theme,
+                    BadgeTone::Warning,
+                    if ru { "Внимание" } else { "Notice" },
+                    warn_msg,
+                    None,
+                );
             },
-            None,
         );
 
         if !ctx.is_elevated {
@@ -378,12 +388,16 @@ impl ActivationView {
                 {
                     self.show_command = !self.show_command;
                 }
-                widgets::glass_switch(ui, ctx.theme, &mut self.dry_run);
-                ui.label(
-                    egui::RichText::new("Dry-Run")
-                        .font(fonts::regular(12.2))
-                        .color(ctx.theme.text_secondary()),
-                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    widgets::glass_switch(ui, ctx.theme, &mut self.dry_run);
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new("Dry-Run")
+                            .font(fonts::regular(12.2))
+                            .color(ctx.theme.text_secondary()),
+                    );
+                });
             },
         );
 

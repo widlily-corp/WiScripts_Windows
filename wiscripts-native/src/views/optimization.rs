@@ -73,7 +73,7 @@ impl OptimizationView {
         match cat {
             "all" => if ru { "Все" } else { "All" },
             "telemetry" => if ru { "Телеметрия" } else { "Telemetry" },
-            "bloatware" => "Bloatware",
+            "bloatware" => if ru { "Лишнее ПО" } else { "Bloatware" },
             "privacy" => if ru { "Приватность" } else { "Privacy" },
             "services" => if ru { "Службы" } else { "Services" },
             "ui" | "ui_tweaks" => if ru { "Интерфейс" } else { "Shell" },
@@ -281,8 +281,9 @@ impl OptimizationView {
             });
 
             ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                let search_w = (ui.available_width() - 520.0).max(160.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                let search_w = (ui.available_width() - 320.0).clamp(160.0, 340.0);
                 glass_search_input(
                     ui,
                     &theme,
@@ -291,7 +292,6 @@ impl OptimizationView {
                     None,
                     search_w,
                 );
-                ui.add_space(6.0);
                 if glass_pill_toggle(
                     ui,
                     &theme,
@@ -319,7 +319,6 @@ impl OptimizationView {
                         }
                     }
                 }
-                ui.add_space(4.0);
                 if glass_button(
                     ui,
                     &theme,
@@ -331,46 +330,48 @@ impl OptimizationView {
                 {
                     self.selected_ids.clear();
                 }
+            });
 
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let can_act = !self.selected_ids.is_empty()
-                        && !self.preview_slot.in_flight
-                        && !self.apply_slot.in_flight;
-                    if glass_button_enabled(
-                        ui,
-                        &theme,
-                        if ru { "Предпросмотр" } else { "Preview & Apply" },
-                        Some(Icon::Play),
-                        ButtonVariant::Primary,
-                        can_act,
-                    )
-                    .clicked()
-                    {
-                        let keys: Vec<String> = self.selected_ids.iter().cloned().collect();
-                        self.last_summary = None;
-                        self.preview_slot.start(move || {
-                            optimization::preview(&keys).map_err(|e| e.to_string())
-                        });
-                    }
-                    if glass_button_enabled(
-                        ui,
-                        &theme,
-                        if self.status_slot.in_flight {
-                            if ru { "Проверка..." } else { "Checking..." }
-                        } else if ru {
-                            "Обновить"
-                        } else {
-                            "Refresh"
-                        },
-                        Some(Icon::Refresh),
-                        ButtonVariant::Secondary,
-                        !self.status_slot.in_flight,
-                    )
-                    .clicked()
-                    {
-                        self.trigger_status_check();
-                    }
-                });
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                if glass_button_enabled(
+                    ui,
+                    &theme,
+                    if self.status_slot.in_flight {
+                        if ru { "Проверка..." } else { "Checking..." }
+                    } else if ru {
+                        "Обновить"
+                    } else {
+                        "Refresh"
+                    },
+                    Some(Icon::Refresh),
+                    ButtonVariant::Secondary,
+                    !self.status_slot.in_flight,
+                )
+                .clicked()
+                {
+                    self.trigger_status_check();
+                }
+                let can_act = !self.selected_ids.is_empty()
+                    && !self.preview_slot.in_flight
+                    && !self.apply_slot.in_flight;
+                if glass_button_enabled(
+                    ui,
+                    &theme,
+                    if ru { "Предпросмотр" } else { "Preview & Apply" },
+                    Some(Icon::Play),
+                    ButtonVariant::Primary,
+                    can_act,
+                )
+                .clicked()
+                {
+                    let keys: Vec<String> = self.selected_ids.iter().cloned().collect();
+                    self.last_summary = None;
+                    self.preview_slot.start(move || {
+                        optimization::preview(&keys).map_err(|e| e.to_string())
+                    });
+                }
             });
         });
 
@@ -678,62 +679,70 @@ impl OptimizationView {
                         });
 
                     ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        glass_switch(ui, theme, &mut self.create_restore_point);
-                        ui.label(
-                            RichText::new(if ru {
-                                "Точка восстановления"
-                            } else {
-                                "Restore point"
-                            })
-                            .font(fonts::regular(12.5))
-                            .color(theme.text_secondary()),
-                        );
-                        ui.add_space(12.0);
-                        glass_switch(ui, theme, &mut self.dry_run);
-                        ui.label(
-                            RichText::new(if ru { "Пробный запуск" } else { "Dry-Run" })
-                                .font(fonts::regular(12.5))
-                                .color(if self.dry_run {
-                                    theme.accent_text()
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(14.0, 8.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            glass_switch(ui, theme, &mut self.create_restore_point);
+                            ui.label(
+                                RichText::new(if ru {
+                                    "Точка восстановления"
                                 } else {
-                                    theme.text_secondary()
-                                }),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if glass_button_enabled(
-                                ui,
-                                theme,
-                                if executing {
-                                    if ru { "Выполняется..." } else { "Executing..." }
-                                } else if self.dry_run {
-                                    if ru { "Проверить (Dry-Run)" } else { "Run Dry-Run" }
-                                } else if ru {
-                                    "Применить"
-                                } else {
-                                    "Apply now"
-                                },
-                                Some(Icon::Check),
-                                ButtonVariant::Primary,
-                                !executing && !preview.items.is_empty(),
-                            )
-                            .clicked()
-                            {
-                                execute_now = true;
-                            }
-                            if glass_button_enabled(
-                                ui,
-                                theme,
-                                if ru { "Отмена" } else { "Cancel" },
-                                None,
-                                ButtonVariant::Secondary,
-                                !executing,
-                            )
-                            .clicked()
-                            {
-                                close_modal = true;
-                            }
+                                    "Restore point"
+                                })
+                                .font(fonts::regular(12.0))
+                                .color(theme.text_secondary()),
+                            );
                         });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            glass_switch(ui, theme, &mut self.dry_run);
+                            ui.label(
+                                RichText::new("Dry-Run")
+                                    .font(fonts::regular(12.0))
+                                    .color(if self.dry_run {
+                                        theme.accent_text()
+                                    } else {
+                                        theme.text_secondary()
+                                    }),
+                            );
+                        });
+                    });
+                    ui.add_space(10.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if glass_button_enabled(
+                            ui,
+                            theme,
+                            if executing {
+                                if ru { "Выполняется..." } else { "Executing..." }
+                            } else if self.dry_run {
+                                if ru { "Проверить (Dry-Run)" } else { "Run Dry-Run" }
+                            } else if ru {
+                                "Применить"
+                            } else {
+                                "Apply now"
+                            },
+                            Some(Icon::Check),
+                            ButtonVariant::Primary,
+                            !executing && !preview.items.is_empty(),
+                        )
+                        .clicked()
+                        {
+                            execute_now = true;
+                        }
+                        if glass_button_enabled(
+                            ui,
+                            theme,
+                            if ru { "Отмена" } else { "Cancel" },
+                            None,
+                            ButtonVariant::Secondary,
+                            !executing,
+                        )
+                        .clicked()
+                        {
+                            close_modal = true;
+                        }
                     });
                 }
             },

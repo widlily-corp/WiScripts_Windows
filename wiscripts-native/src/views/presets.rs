@@ -54,6 +54,18 @@ fn profile_icon(p: &OptimizationProfile) -> Icon {
     }
 }
 
+fn ru_rule_word(n: usize) -> &'static str {
+    let m10 = n % 10;
+    let m100 = n % 100;
+    if m10 == 1 && m100 != 11 {
+        "правило"
+    } else if (2..=4).contains(&m10) && !(12..=14).contains(&m100) {
+        "правила"
+    } else {
+        "правил"
+    }
+}
+
 /// View state for the curated 1-click Optimization Presets gallery.
 pub struct PresetsView {
     profiles: Vec<OptimizationProfile>,
@@ -135,7 +147,7 @@ impl PresetsView {
                         )
                     }
                 } else if ru {
-                    format!("Профиль «{}» завершился с предупреждениями", id)
+                    format!("Профиль «{}» завершился с ошибками", id)
                 } else {
                     format!("Profile '{}' completed with errors", id)
                 };
@@ -179,11 +191,12 @@ impl PresetsView {
                         BadgeTone::Info,
                     );
                 }
-                let total_rules = format!(
-                    "{} {}",
-                    self.catalog.len(),
-                    if ru { "правил в каталоге" } else { "catalog rules" }
-                );
+                let cat_count = self.catalog.len();
+                let total_rules = if ru {
+                    format!("{cat_count} {} в каталоге", ru_rule_word(cat_count))
+                } else {
+                    format!("{cat_count} catalog rules")
+                };
                 widgets::glass_badge(ui, ctx.theme, &total_rules, BadgeTone::Neutral);
             });
         });
@@ -233,7 +246,7 @@ impl PresetsView {
                 "{}  ({} {})",
                 desc,
                 rule_count,
-                if ru { "правил" } else { "rules" }
+                if ru { ru_rule_word(rule_count) } else { "rules" }
             );
 
             widgets::settings_card(ui, ctx.theme, icon, title, &full_desc, |ui| {
@@ -353,44 +366,40 @@ impl PresetsView {
                     });
 
                     ui.add_space(8.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("presets_last_summary_scroll")
-                        .max_height(190.0)
-                        .show(ui, |ui| {
-                            for (i, act) in sum.executed_actions.iter().enumerate() {
-                                widgets::glass_list_row(ui, ctx.theme, i, 36.0, |ui| {
-                                    ui.horizontal(|ui| {
-                                        let tone = if act.skipped {
-                                            BadgeTone::Neutral
-                                        } else if act.output.exit_code == 0 {
-                                            BadgeTone::Success
-                                        } else {
-                                            BadgeTone::Danger
-                                        };
-                                        let tag = if act.skipped {
-                                            "SKIP"
-                                        } else if act.output.exit_code == 0 {
-                                            "OK"
-                                        } else {
-                                            "ERR"
-                                        };
-                                        widgets::glass_badge(ui, ctx.theme, tag, tone);
-                                        ui.label(
-                                            egui::RichText::new(&act.name)
-                                                .font(fonts::semibold(12.2))
-                                                .color(ctx.theme.text_primary()),
-                                        );
-                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                            ui.label(
-                                                egui::RichText::new(&act.id)
-                                                    .font(fonts::mono(10.8))
-                                                    .color(ctx.theme.text_muted()),
-                                            );
-                                        });
-                                    });
+                    for (i, act) in sum.executed_actions.iter().enumerate() {
+                        widgets::glass_list_row(ui, ctx.theme, i, 36.0, |ui| {
+                            ui.horizontal(|ui| {
+                                let tone = if act.skipped {
+                                    BadgeTone::Neutral
+                                } else if act.output.exit_code == 0 {
+                                    BadgeTone::Success
+                                } else {
+                                    BadgeTone::Danger
+                                };
+                                let tag = if act.skipped {
+                                    "SKIP"
+                                } else if act.output.exit_code == 0 {
+                                    "OK"
+                                } else {
+                                    "ERR"
+                                };
+                                widgets::glass_badge(ui, ctx.theme, tag, tone);
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new(&act.name)
+                                        .font(fonts::semibold(12.2))
+                                        .color(ctx.theme.text_primary()),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        egui::RichText::new(&act.id)
+                                            .font(fonts::mono(10.8))
+                                            .color(ctx.theme.text_muted()),
+                                    );
                                 });
-                            }
+                            });
                         });
+                    }
                 },
             );
         }

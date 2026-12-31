@@ -14,7 +14,7 @@ use crate::icons::Icon;
 use crate::view_ctx::ViewContext;
 use crate::widgets::{
     empty_state, glass_badge, glass_button, glass_button_enabled, glass_card, glass_list_row,
-    glass_modal_frame, glass_pill_toggle, glass_search_input, glass_switch, loading_shimmer,
+    glass_modal_frame, glass_search_input, glass_switch, loading_shimmer,
     segmented_control, unified_kpi_strip, BadgeTone, ButtonVariant, CardOptions, KpiCell,
 };
 
@@ -61,16 +61,20 @@ impl Default for AppUninstallerView {
     }
 }
 
-fn format_size_kb(kb: Option<u64>) -> String {
+fn format_size_kb(kb: Option<u64>, is_ru: bool) -> String {
     let Some(v) = kb else {
         return "—".to_string();
     };
     if v >= 1024 * 1024 {
-        format!("{:.2} GB", v as f64 / (1024.0 * 1024.0))
+        format!(
+            "{:.2} {}",
+            v as f64 / (1024.0 * 1024.0),
+            if is_ru { "ГБ" } else { "GB" }
+        )
     } else if v >= 1024 {
-        format!("{:.1} MB", v as f64 / 1024.0)
+        format!("{:.1} {}", v as f64 / 1024.0, if is_ru { "МБ" } else { "MB" })
     } else {
-        format!("{v} KB")
+        format!("{v} {}", if is_ru { "КБ" } else { "KB" })
     }
 }
 
@@ -80,7 +84,7 @@ impl AppUninstallerView {
             .start(|| get_installed_apps().map_err(|e| e.to_string()));
     }
 
-    fn execute_confirmed(&mut self, action: ConfirmAction) {
+    fn execute_confirmed(&mut self, action: ConfirmAction, is_ru: bool) {
         let dry = self.dry_run;
         match action {
             ConfirmAction::Uninstall(app) => {
@@ -88,9 +92,17 @@ impl AppUninstallerView {
                 self.action_slot.start(move || {
                     let summary = uninstall_app(&app, dry).map_err(|e| e.to_string())?;
                     if summary.success {
-                        Ok(format!("Uninstalled: {name} ({} ms)", summary.total_duration_ms))
+                        Ok(if is_ru {
+                            format!("Удалено: {name} ({} мс)", summary.total_duration_ms)
+                        } else {
+                            format!("Uninstalled: {name} ({} ms)", summary.total_duration_ms)
+                        })
                     } else {
-                        Err(format!("Uninstaller reported errors for {name}"))
+                        Err(if is_ru {
+                            format!("Деинсталлятор сообщил об ошибках: {name}")
+                        } else {
+                            format!("Uninstaller reported errors for {name}")
+                        })
                     }
                 });
             }
@@ -99,7 +111,11 @@ impl AppUninstallerView {
                 let reg_path = app.registry_path.clone();
                 self.action_slot.start(move || {
                     remove_installed_app_entry(&reg_path).map_err(|e| e.to_string())?;
-                    Ok(format!("Removed registry entry: {name}"))
+                    Ok(if is_ru {
+                        format!("Удалена запись реестра: {name}")
+                    } else {
+                        format!("Removed registry entry: {name}")
+                    })
                 });
             }
         }
@@ -172,9 +188,9 @@ impl AppUninstallerView {
                     },
                     KpiCell {
                         label: if is_ru { "Оценочный размер" } else { "Estimated Size" },
-                        top_right: "GB",
+                        top_right: if is_ru { "ГБ" } else { "GB" },
                         value: &size_str,
-                        unit: "GB",
+                        unit: if is_ru { "ГБ" } else { "GB" },
                         sub: if is_ru { "Суммарный объём" } else { "Combined footprint" },
                         progress: None,
                         accent: true,
@@ -221,23 +237,33 @@ impl AppUninstallerView {
                         ],
                         &mut self.sort_mode,
                     );
-                    if glass_pill_toggle(
+                    if glass_button_enabled(
                         ui,
                         theme,
                         if is_ru { "Системные" } else { "System" },
-                        self.show_system,
-                        None,
+                        if self.show_system { Some(Icon::Check) } else { None },
+                        if self.show_system {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        true,
                     )
                     .clicked()
                     {
                         self.show_system = !self.show_system;
                     }
-                    if glass_pill_toggle(
+                    if glass_button_enabled(
                         ui,
                         theme,
                         if is_ru { "Призраки" } else { "Ghosts" },
-                        self.only_ghosts,
                         Some(Icon::AlertTriangle),
+                        if self.only_ghosts {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        },
+                        true,
                     )
                     .clicked()
                     {
@@ -389,7 +415,7 @@ impl AppUninstallerView {
                                             );
                                             ui.add_space(10.0);
                                             ui.label(
-                                                egui::RichText::new(format_size_kb(app.estimated_size_kb))
+                                                egui::RichText::new(format_size_kb(app.estimated_size_kb, is_ru))
                                                     .font(fonts::mono(11.2))
                                                     .color(theme.accent_text()),
                                             );
@@ -527,7 +553,7 @@ impl AppUninstallerView {
             self.confirm_action = None;
         }
         if let Some(action) = confirmed {
-            self.execute_confirmed(action);
+            self.execute_confirmed(action, is_ru);
         }
     }
 }

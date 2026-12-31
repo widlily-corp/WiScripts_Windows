@@ -175,92 +175,143 @@ impl NetworkShieldView {
 
         ui.add_space(12.0);
 
-        // Controls bar
-        ui.horizontal_wrapped(|ui| {
-            let tabs = [
-                (
-                    ShieldTab::Connections,
-                    if ru { "Соединения" } else { "Connections" },
-                ),
-                (
-                    ShieldTab::FirewallRules,
-                    if ru { "Правила брандмауэра" } else { "Firewall Rules" },
-                ),
-            ];
-            segmented_control(
-                ui,
-                &theme,
-                Id::new("network_shield_tabs"),
-                &tabs,
-                &mut self.active_tab,
-            );
-            ui.add_space(6.0);
-            glass_search_input(
-                ui,
-                &theme,
-                &mut self.search_query,
-                if ru {
-                    "Поиск: процесс, IP, порт..."
-                } else {
-                    "Search process, IP, port..."
-                },
-                None,
-                250.0,
-            );
+        // Controls bar: explicit 2-row layout when narrow so Dry-Run / Refresh never clip or collide at 980x640
+        let bar_w = ui.available_width();
+        let narrow_bar = bar_w < 820.0;
+        let tabs = [
+            (
+                ShieldTab::Connections,
+                if ru { "Соединения" } else { "Connections" },
+            ),
+            (
+                ShieldTab::FirewallRules,
+                if ru { "Правила" } else { "Firewall" },
+            ),
+        ];
+        let search_ph = if ru {
+            "Процесс, IP, порт..."
+        } else {
+            "Process, IP, port..."
+        };
 
-            match self.active_tab {
-                ShieldTab::Connections => {
-                    for (f, lbl) in [
-                        (ProtoFilter::All, if ru { "Все" } else { "All" }),
-                        (ProtoFilter::Tcp, "TCP"),
-                        (ProtoFilter::Udp, "UDP"),
-                        (ProtoFilter::Established, "ESTAB"),
-                    ] {
-                        if glass_pill_toggle(ui, &theme, lbl, self.proto_filter == f, None)
-                            .clicked()
+        let render_pills = |ui: &mut Ui, this: &mut Self| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                match this.active_tab {
+                    ShieldTab::Connections => {
+                        for (f, lbl) in [
+                            (ProtoFilter::All, if ru { "Все" } else { "All" }),
+                            (ProtoFilter::Tcp, "TCP"),
+                            (ProtoFilter::Udp, "UDP"),
+                            (ProtoFilter::Established, "ESTAB"),
+                        ] {
+                            if glass_pill_toggle(ui, &theme, lbl, this.proto_filter == f, None)
+                                .clicked()
+                            {
+                                this.proto_filter = f;
+                            }
+                        }
+                    }
+                    ShieldTab::FirewallRules => {
+                        if glass_pill_toggle(
+                            ui,
+                            &theme,
+                            if ru { "Только WiScripts" } else { "WiScripts only" },
+                            this.only_wiscripts_rules,
+                            Some(Icon::Shield),
+                        )
+                        .clicked()
                         {
-                            self.proto_filter = f;
+                            this.only_wiscripts_rules = !this.only_wiscripts_rules;
                         }
                     }
                 }
-                ShieldTab::FirewallRules => {
-                    if glass_pill_toggle(
+            });
+        };
+
+        if narrow_bar {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                segmented_control(
+                    ui,
+                    &theme,
+                    Id::new("network_shield_tabs"),
+                    &tabs,
+                    &mut self.active_tab,
+                );
+                let search_w = ui.available_width().max(140.0);
+                glass_search_input(
+                    ui,
+                    &theme,
+                    &mut self.search_query,
+                    search_ph,
+                    None,
+                    search_w,
+                );
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                render_pills(ui, self);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if glass_button_enabled(
                         ui,
                         &theme,
-                        if ru { "Только WiScripts" } else { "WiScripts only" },
-                        self.only_wiscripts_rules,
-                        Some(Icon::Shield),
+                        if ru { "Обновить" } else { "Refresh" },
+                        Some(Icon::Refresh),
+                        ButtonVariant::Secondary,
+                        !self.connections_slot.in_flight && !self.rules_slot.in_flight,
                     )
                     .clicked()
                     {
-                        self.only_wiscripts_rules = !self.only_wiscripts_rules;
+                        do_refresh = true;
                     }
-                }
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if glass_button_enabled(
+                    ui.add_space(4.0);
+                    glass_switch(ui, &theme, &mut self.dry_run);
+                    ui.label(
+                        RichText::new("Dry-Run")
+                            .font(fonts::semibold(12.0))
+                            .color(theme.text_secondary()),
+                    );
+                });
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                segmented_control(
                     ui,
                     &theme,
-                    if ru { "Обновить" } else { "Refresh" },
-                    Some(Icon::Refresh),
-                    ButtonVariant::Secondary,
-                    !self.connections_slot.in_flight && !self.rules_slot.in_flight,
-                )
-                .clicked()
-                {
-                    do_refresh = true;
-                }
-                ui.add_space(10.0);
-                glass_switch(ui, &theme, &mut self.dry_run);
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("Dry-run")
-                        .font(fonts::semibold(12.0))
-                        .color(theme.text_secondary()),
+                    Id::new("network_shield_tabs"),
+                    &tabs,
+                    &mut self.active_tab,
                 );
+                glass_search_input(ui, &theme, &mut self.search_query, search_ph, None, 220.0);
+                render_pills(ui, self);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if glass_button_enabled(
+                        ui,
+                        &theme,
+                        if ru { "Обновить" } else { "Refresh" },
+                        Some(Icon::Refresh),
+                        ButtonVariant::Secondary,
+                        !self.connections_slot.in_flight && !self.rules_slot.in_flight,
+                    )
+                    .clicked()
+                    {
+                        do_refresh = true;
+                    }
+                    ui.add_space(4.0);
+                    glass_switch(ui, &theme, &mut self.dry_run);
+                    ui.label(
+                        RichText::new("Dry-Run")
+                            .font(fonts::semibold(12.0))
+                            .color(theme.text_secondary()),
+                    );
+                });
             });
-        });
+        }
 
         ui.add_space(10.0);
 
@@ -313,9 +364,9 @@ impl NetworkShieldView {
                         fluent_checkbox(ui, &theme, &mut self.dry_run);
                         ui.label(
                             RichText::new(if ru {
-                                "Dry-run (предпросмотр без изменения брандмауэра)"
+                                "Dry-Run (предпросмотр без изменения брандмауэра)"
                             } else {
-                                "Dry-run (preview without modifying firewall)"
+                                "Dry-Run (preview without modifying firewall)"
                             })
                             .font(fonts::regular(12.0))
                             .color(theme.text_secondary()),
@@ -402,9 +453,9 @@ impl NetworkShieldView {
                         fluent_checkbox(ui, &theme, &mut self.dry_run);
                         ui.label(
                             RichText::new(if ru {
-                                "Dry-run (предпросмотр без удаления правила)"
+                                "Dry-Run (предпросмотр без удаления правила)"
                             } else {
-                                "Dry-run (preview without removing rule)"
+                                "Dry-Run (preview without removing rule)"
                             })
                             .font(fonts::regular(12.0))
                             .color(theme.text_secondary()),
@@ -465,7 +516,7 @@ impl NetworkShieldView {
         if let Some(b) = do_block {
             if self.dry_run {
                 ctx.toast(
-                    if ru { "Брандмауэр (Dry-run)" } else { "Firewall (Dry-run)" },
+                    if ru { "Брандмауэр (Dry-Run)" } else { "Firewall (Dry-Run)" },
                     if ru {
                         format!("Предпросмотр блокировки: {} ({})", b.process_name, b.rule_name)
                     } else {
@@ -483,7 +534,7 @@ impl NetworkShieldView {
         if let Some(rule_name) = do_unblock {
             if self.dry_run {
                 ctx.toast(
-                    if ru { "Брандмауэр (Dry-run)" } else { "Firewall (Dry-run)" },
+                    if ru { "Брандмауэр (Dry-Run)" } else { "Firewall (Dry-Run)" },
                     if ru {
                         format!("Предпросмотр удаления правила: {rule_name}")
                     } else {
@@ -547,12 +598,12 @@ impl NetworkShieldView {
                 ui,
                 theme,
                 &[
-                    (if ru { "Процесс" } else { "Process" }, 0.25),
-                    (if ru { "Протокол" } else { "Proto" }, 0.10),
-                    (if ru { "Локальный" } else { "Local" }, 0.21),
-                    (if ru { "Удалённый" } else { "Remote" }, 0.21),
-                    (if ru { "Статус" } else { "State" }, 0.11),
-                    (if ru { "Действие" } else { "Action" }, 0.12),
+                    (if ru { "Процесс" } else { "Process" }, 0.24),
+                    (if ru { "Протокол" } else { "Proto" }, 0.09),
+                    (if ru { "Локальный" } else { "Local" }, 0.195),
+                    (if ru { "Удалённый" } else { "Remote" }, 0.195),
+                    (if ru { "Статус" } else { "State" }, 0.155),
+                    (if ru { "Действие" } else { "Action" }, 0.125),
                 ],
             );
             ui.add_space(4.0);
@@ -568,12 +619,12 @@ impl NetworkShieldView {
             }
             for (idx, c) in filtered.iter().take(120).enumerate() {
                 glass_list_row(ui, theme, idx, 48.0, |ui| {
-                    let row_w = (ui.available_width() - 2.0).max(200.0);
-                    let w0 = row_w * 0.25;
-                    let w1 = row_w * 0.10;
-                    let w2 = row_w * 0.21;
-                    let w3 = row_w * 0.21;
-                    let w4 = row_w * 0.11;
+                    let row_w = ui.available_width().max(200.0);
+                    let w0 = row_w * 0.24;
+                    let w1 = row_w * 0.09;
+                    let w2 = row_w * 0.195;
+                    let w3 = row_w * 0.195;
+                    let w4 = row_w * 0.155;
                     let w5 = (row_w - w0 - w1 - w2 - w3 - w4).max(60.0);
                     let (row_rect, _) = ui.allocate_exact_size(vec2(row_w, 38.0), Sense::hover());
                     let x0 = row_rect.left();

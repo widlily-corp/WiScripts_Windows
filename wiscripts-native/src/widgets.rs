@@ -102,7 +102,7 @@ pub fn selector_bar(
             Stroke::new(1.0, theme.divider()),
         );
         let mut cursor_x = bar_rect.left();
-        let mut target_x = bar_rect.left();
+        let mut target_off = 0.0_f32;
         let mut target_w = 0.0_f32;
         for (idx, (galley, tab_w)) in tab_widths.into_iter().enumerate() {
             let tab_rect = Rect::from_min_size(pos2(cursor_x, bar_rect.top()), vec2(tab_w, h));
@@ -114,7 +114,8 @@ pub fn selector_bar(
                 *changed = true;
             }
             if idx == *selected {
-                target_x = tab_rect.left();
+                // Animate scroll-local offset so horizontal scrolling never jitters the underline.
+                target_off = tab_rect.left() - bar_rect.left();
                 target_w = tab_rect.width();
             }
             let fg = if idx == *selected || resp.hovered() {
@@ -132,14 +133,14 @@ pub fn selector_bar(
             );
             cursor_x += tab_w + gap;
         }
-        let anim_x = ui
+        let anim_off = ui
             .ctx()
-            .animate_value_with_time(bar_id.with("ux"), target_x, 0.18);
+            .animate_value_with_time(bar_id.with("ux_off"), target_off, 0.18);
         let anim_w = ui
             .ctx()
             .animate_value_with_time(bar_id.with("uw"), target_w, 0.18);
         let underline = Rect::from_min_size(
-            pos2(anim_x, bar_rect.bottom() - 3.0),
+            pos2(bar_rect.left() + anim_off, bar_rect.bottom() - 3.0),
             vec2(anim_w.max(12.0), 3.0),
         );
         ui.painter()
@@ -177,7 +178,14 @@ pub fn settings_card<R>(
     description: &str,
     add_right: impl FnOnce(&mut Ui) -> R,
 ) -> (Response, R) {
+    let card_id = ui.id().with(("sc_rw", title));
+    let cached_right_w = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(card_id))
+        .unwrap_or(180.0);
+
     let bg_idx = ui.painter().add(Shape::Noop);
+    let mut measured_right_w = 0.0_f32;
     let inner = egui::Frame::new()
         .inner_margin(egui::Margin {
             left: 18,
@@ -189,13 +197,14 @@ pub fn settings_card<R>(
             ui.set_min_height(38.0);
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                icons::draw(ui.painter(), ic_r, icon, theme.text_primary());
+                // Reserve icon slot horizontally; draw icon vertically centered against FULL card rect afterwards!
+                let (_ic_slot, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
                 ui.add_space(6.0);
 
-                // Reserve sensible room so right-aligned controls never clip/overlap description.
+                // Reserve actual previous-frame right-controls width so narrow windows never collide!
                 let avail = ui.available_width();
-                let text_max = (avail * 0.56).max(160.0);
+                let safe_right = cached_right_w.clamp(40.0, (avail * 0.62).max(120.0));
+                let text_max = (avail - safe_right - 14.0).clamp(110.0, (avail - 48.0).max(110.0));
                 ui.allocate_ui_with_layout(
                     vec2(text_max, 0.0),
                     Layout::top_down(Align::LEFT),
@@ -225,16 +234,29 @@ pub fn settings_card<R>(
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    add_right(ui)
+                    let right_start_x = ui.cursor().max.x;
+                    let out = add_right(ui);
+                    let used = (right_start_x - ui.min_rect().left()).max(0.0);
+                    let min_used = (ui.min_rect().width()).max(used);
+                    measured_right_w = min_used;
+                    out
                 })
                 .inner
             })
             .inner
         });
 
+    if measured_right_w > 1.0 && (measured_right_w - cached_right_w).abs() > 2.0 {
+        ui.ctx().data_mut(|d| d.insert_temp(card_id, measured_right_w));
+    }
+
     let rect = inner.response.rect;
     let shapes = card_surface_shapes(rect, theme, 8, 0.0, false);
     ui.painter().set(bg_idx, Shape::Vec(shapes));
+
+    // Vertically center the icon against the FULL card rect (not the top title line).
+    let ic_rect = Rect::from_center_size(pos2(rect.left() + 28.0, rect.center().y), Vec2::splat(19.0));
+    icons::draw(ui.painter(), ic_rect, icon, theme.text_primary());
     (inner.response, inner.inner)
 }
 
@@ -263,6 +285,7 @@ pub fn settings_card_nav(
         icons::draw(painter, ic_r, icon, theme.text_primary());
 
         let text_x = rect.left() + 52.0;
+        let max_right_reserve = rect.width() * 0.42;
         let right_reserve = if right_value.is_empty() {
             42.0
         } else {
@@ -278,7 +301,7 @@ pub fn settings_card_nav(
                     .size()
                     .x
             };
-            rv_w.max(rs_w) + 56.0
+            (rv_w.max(rs_w) + 56.0).min(max_right_reserve)
         };
         let text_max_w = (rect.right() - right_reserve - text_x).max(60.0);
 
@@ -317,29 +340,30 @@ pub fn settings_card_nav(
 
         if !right_value.is_empty() {
             let rx = rect.right() - 40.0;
+            let right_max_w = (max_right_reserve - 48.0).max(40.0);
+            let paint_right_ell = |y_center: f32, text: &str, font: egui::FontId, color: Color32| {
+                let mut job = egui::text::LayoutJob::single_section(
+                    text.to_owned(),
+                    egui::text::TextFormat {
+                        font_id: font,
+                        color,
+                        ..Default::default()
+                    },
+                );
+                job.wrap = egui::text::TextWrapping {
+                    max_width: right_max_w,
+                    max_rows: 1,
+                    overflow_character: Some('…'),
+                    break_anywhere: false,
+                };
+                let g = painter.layout_job(job);
+                painter.galley(pos2(rx - g.size().x, y_center - g.size().y * 0.5), g, color);
+            };
             if right_sub.is_empty() {
-                painter.text(
-                    pos2(rx, rect.center().y),
-                    Align2::RIGHT_CENTER,
-                    right_value,
-                    fonts::mono(13.0),
-                    theme.text_primary(),
-                );
+                paint_right_ell(rect.center().y, right_value, fonts::mono(13.0), theme.text_primary());
             } else {
-                painter.text(
-                    pos2(rx, rect.center().y - 7.5),
-                    Align2::RIGHT_CENTER,
-                    right_value,
-                    fonts::mono(12.5),
-                    theme.text_primary(),
-                );
-                painter.text(
-                    pos2(rx, rect.center().y + 8.5),
-                    Align2::RIGHT_CENTER,
-                    right_sub,
-                    fonts::regular(11.5),
-                    theme.text_secondary(),
-                );
+                paint_right_ell(rect.center().y - 7.5, right_value, fonts::mono(12.5), theme.text_primary());
+                paint_right_ell(rect.center().y + 8.5, right_sub, fonts::regular(11.5), theme.text_secondary());
             }
         }
     }
@@ -463,6 +487,12 @@ pub fn expander_row<R>(
     description: &str,
     add_right: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    let row_id = ui.id().with(("exp_rw", title));
+    let cached_right_w = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(row_id))
+        .unwrap_or(180.0);
+    let mut measured_right_w = 0.0_f32;
     let w = ui.available_width();
     let res = egui::Frame::new()
         .inner_margin(egui::Margin {
@@ -475,7 +505,9 @@ pub fn expander_row<R>(
             ui.set_min_height(34.0);
             ui.set_width((w - 74.0).max(160.0));
             ui.horizontal(|ui| {
-                let text_w = (ui.available_width() * 0.56).max(140.0);
+                let avail = ui.available_width();
+                let safe_right = cached_right_w.clamp(40.0, (avail * 0.56).max(120.0));
+                let text_w = (avail - safe_right - 14.0).clamp(110.0, (avail - 40.0).max(110.0));
                 ui.allocate_ui_with_layout(
                     vec2(text_w, 0.0),
                     Layout::top_down(Align::LEFT),
@@ -504,12 +536,18 @@ pub fn expander_row<R>(
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    add_right(ui)
+                    let out = add_right(ui);
+                    measured_right_w = ui.min_rect().width();
+                    out
                 })
                 .inner
             })
             .inner
         });
+
+    if measured_right_w > 1.0 && (measured_right_w - cached_right_w).abs() > 2.0 {
+        ui.ctx().data_mut(|d| d.insert_temp(row_id, measured_right_w));
+    }
 
     let r = res.response.rect;
     ui.painter().line_segment(
@@ -535,50 +573,10 @@ pub fn fluent_info_bar(
 ) -> bool {
     let mut clicked = false;
     let (bg, border, badge_color) = match tone {
-        BadgeTone::Warning => (
-            lerp_color(
-                Color32::from_rgba_unmultiplied(255, 244, 206, 225),
-                Color32::from_rgba_unmultiplied(67, 53, 25, 195),
-                theme.dark_mix,
-            ),
-            lerp_color(
-                Color32::from_rgba_unmultiplied(157, 93, 0, 48),
-                Color32::from_rgba_unmultiplied(252, 225, 0, 48),
-                theme.dark_mix,
-            ),
-            theme.warning(),
-        ),
-        BadgeTone::Danger => (
-            lerp_color(
-                Color32::from_rgba_unmultiplied(253, 231, 233, 225),
-                Color32::from_rgba_unmultiplied(68, 39, 38, 195),
-                theme.dark_mix,
-            ),
-            with_alpha(theme.danger(), 72),
-            theme.danger(),
-        ),
-        BadgeTone::Success => (
-            lerp_color(
-                Color32::from_rgba_unmultiplied(223, 246, 221, 225),
-                Color32::from_rgba_unmultiplied(57, 61, 27, 190),
-                theme.dark_mix,
-            ),
-            with_alpha(theme.success(), 64),
-            theme.success(),
-        ),
-        _ => (
-            lerp_color(
-                Color32::from_rgba_unmultiplied(234, 242, 252, 220),
-                Color32::from_rgba_unmultiplied(112, 134, 168, 36),
-                theme.dark_mix,
-            ),
-            lerp_color(
-                Color32::from_rgba_unmultiplied(0, 103, 192, 42),
-                Color32::from_rgba_unmultiplied(154, 180, 218, 46),
-                theme.dark_mix,
-            ),
-            theme.accent,
-        ),
+        BadgeTone::Warning => theme.info_bar_warning(),
+        BadgeTone::Danger => theme.info_bar_danger(),
+        BadgeTone::Success => theme.info_bar_success(),
+        _ => theme.info_bar_info(),
     };
 
     let bg_idx = ui.painter().add(Shape::Noop);
@@ -591,6 +589,8 @@ pub fn fluent_info_bar(
         })
         .show(ui, |ui| {
             let total_w = ui.available_width();
+            ui.set_min_width(total_w);
+            ui.set_width(total_w);
             let btn_w = if let Some(lbl) = action_label {
                 let g = ui
                     .painter()
@@ -724,24 +724,50 @@ pub fn unified_kpi_strip(ui: &mut Ui, theme: &GlassTheme, cells: &[KpiCell<'_>])
             );
         }
 
-        let lx = cr.left() + 20.0;
-        let rx = cr.right() - 20.0;
-        painter.text(
-            pos2(lx, cr.top() + 20.0),
-            Align2::LEFT_CENTER,
+        let lx = cr.left() + 18.0;
+        let rx = cr.right() - 18.0;
+        let inner_w = (rx - lx).max(32.0);
+        let paint_cell_ell = |pos_x: f32, center_y: f32, max_w: f32, text: &str, font: egui::FontId, color: Color32, right_align: bool| {
+            let mut job = egui::text::LayoutJob::single_section(
+                text.to_owned(),
+                egui::text::TextFormat {
+                    font_id: font,
+                    color,
+                    ..Default::default()
+                },
+            );
+            job.wrap = egui::text::TextWrapping {
+                max_width: max_w.max(12.0),
+                max_rows: 1,
+                overflow_character: Some('…'),
+                break_anywhere: false,
+            };
+            let g = painter.layout_job(job);
+            let x = if right_align { pos_x - g.size().x } else { pos_x };
+            painter.galley(pos2(x, center_y - g.size().y * 0.5), g, color);
+        };
+
+        // Measure top_right badge first so left label never collides at 980x640!
+        let top_right_w = if cell.top_right.is_empty() {
+            0.0
+        } else {
+            let raw_w = painter
+                .layout_no_wrap(cell.top_right.to_owned(), fonts::mono(11.0), theme.text_muted())
+                .size()
+                .x;
+            let capped = raw_w.min(inner_w * 0.44);
+            paint_cell_ell(rx, cr.top() + 20.0, capped, cell.top_right, fonts::mono(11.0), theme.text_muted(), true);
+            capped + 8.0
+        };
+        paint_cell_ell(
+            lx,
+            cr.top() + 20.0,
+            (inner_w - top_right_w).max(24.0),
             cell.label,
             fonts::regular(12.0),
             theme.text_secondary(),
+            false,
         );
-        if !cell.top_right.is_empty() {
-            painter.text(
-                pos2(rx, cr.top() + 20.0),
-                Align2::RIGHT_CENTER,
-                cell.top_right,
-                fonts::mono(11.5),
-                theme.text_muted(),
-            );
-        }
 
         let val_g = painter.layout_no_wrap(
             cell.value.to_owned(),
@@ -750,25 +776,29 @@ pub fn unified_kpi_strip(ui: &mut Ui, theme: &GlassTheme, cells: &[KpiCell<'_>])
         );
         let val_pos = pos2(lx, cr.top() + 36.0);
         let unit_x = val_pos.x + val_g.size().x + 4.0;
-        let unit_y = val_pos.y + val_g.size().y - 20.0;
+        let unit_y = val_pos.y + val_g.size().y - 13.0;
         painter.galley(val_pos, val_g, theme.text_primary());
-        if !cell.unit.is_empty() {
-            painter.text(
-                pos2(unit_x, unit_y),
-                Align2::LEFT_TOP,
+        if !cell.unit.is_empty() && unit_x < rx - 8.0 {
+            paint_cell_ell(
+                unit_x,
+                unit_y,
+                (rx - unit_x).max(16.0),
                 cell.unit,
-                fonts::regular(14.0),
+                fonts::regular(13.5),
                 theme.text_muted(),
+                false,
             );
         }
 
         if !cell.sub.is_empty() {
-            painter.text(
-                pos2(lx, cr.top() + 80.0),
-                Align2::LEFT_CENTER,
+            paint_cell_ell(
+                lx,
+                cr.top() + 80.0,
+                inner_w,
                 cell.sub,
                 fonts::regular(11.5),
                 theme.text_muted(),
+                false,
             );
         }
 
@@ -862,10 +892,9 @@ pub fn segmented_storage_bar(
         for seg in segments {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 7.0;
-                let (dot, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(dot, CornerRadius::same(3), seg.color);
-                ui.vertical(|ui| {
+                let (dot_slot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                let dot_idx = ui.painter().add(Shape::Noop);
+                let text_resp = ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.label(
                         egui::RichText::new(seg.label)
@@ -878,6 +907,14 @@ pub fn segmented_storage_bar(
                             .color(theme.text_primary()),
                     );
                 });
+                let centered_dot = Rect::from_center_size(
+                    pos2(dot_slot.center().x, text_resp.response.rect.center().y),
+                    Vec2::splat(10.0),
+                );
+                ui.painter().set(
+                    dot_idx,
+                    Shape::rect_filled(centered_dot, CornerRadius::same(3), seg.color),
+                );
             });
         }
     });
@@ -1204,11 +1241,7 @@ fn card_surface_shapes(
 
     let mut fill = theme.glass_fill(elev, 0.0);
     if hover > 0.01 {
-        let target = if theme.is_dark_visual() {
-            with_alpha(Color32::WHITE, fill.a().saturating_add(9))
-        } else {
-            with_alpha(Color32::from_rgb(248, 248, 248), fill.a().saturating_add(16))
-        };
+        let target = theme.card_hover_fill(fill.a());
         fill = lerp_color(fill, target, hover);
     }
     out.push(Shape::rect_filled(rect, cr, fill));
@@ -1306,18 +1339,22 @@ pub fn glass_button_enabled(
                 } else {
                     lerp_color(theme.accent, Color32::WHITE, h_t * 0.10)
                 };
-                let fill = if enabled { base } else { mul_alpha(base, 0.35) };
+                let fill = if enabled {
+                    base
+                } else {
+                    theme.disabled_primary_fill()
+                };
                 painter.rect_filled(rect, cr, fill);
                 painter.rect_stroke(
                     rect,
                     cr,
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+                    Stroke::new(1.0, if enabled { theme.accent_border_highlight() } else { theme.divider() }),
                     StrokeKind::Inside,
                 );
                 if enabled {
                     theme.text_on_accent()
                 } else {
-                    mul_alpha(theme.text_on_accent(), 0.55)
+                    theme.disabled_primary_text()
                 }
             }
             ButtonVariant::Secondary => {
@@ -1632,11 +1669,7 @@ pub fn glass_slider(
         );
 
         let h_t = animate_hover(ui, resp.id.with("sl"), resp.hovered() || resp.dragged());
-        let outer_c = if theme.is_dark_visual() {
-            Color32::from_rgb(69, 69, 69)
-        } else {
-            Color32::WHITE
-        };
+        let outer_c = theme.slider_knob_outer();
         let center = pos2(kx, rect.center().y);
         painter.circle_filled(center, 9.0, outer_c);
         painter.circle_stroke(
@@ -1734,10 +1767,8 @@ pub fn glass_search_input(
     // WinUI 3 distinctive bottom input border.
     let bottom_c = if has_focus {
         theme.accent
-    } else if theme.is_dark_visual() {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 115)
     } else {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 115)
+        theme.input_bottom_border()
     };
     let bottom_w = if has_focus { 2.0 } else { 1.5 };
     painter.line_segment(
@@ -2004,6 +2035,31 @@ pub fn ring_gauge(
 // Tables, Rows, Empty States, Elevation Banner (routed to InfoBar), Modals & Toasts
 // ----------------------------------------------------------------------
 
+/// Computes pixel-exact column rects sharing one geometry formula between
+/// `glass_table_header` and table data rows.
+pub fn table_col_rects(rect: Rect, weights: &[f32], gap: f32) -> Vec<Rect> {
+    if weights.is_empty() {
+        return Vec::new();
+    }
+    let inner_l = rect.left() + 12.0;
+    let total_inner_w = (rect.width() - 24.0).max(1.0);
+    let total_gaps = gap * weights.len().saturating_sub(1) as f32;
+    let usable_w = (total_inner_w - total_gaps).max(1.0);
+    let weight_sum: f32 = weights.iter().map(|&w| finite_pos(w).max(0.01)).sum();
+    let mut out = Vec::with_capacity(weights.len());
+    let mut x = inner_l;
+    for (i, &w) in weights.iter().enumerate() {
+        let cw = if i + 1 == weights.len() {
+            (inner_l + total_inner_w - x).max(1.0)
+        } else {
+            (usable_w * (finite_pos(w).max(0.01) / weight_sum)).max(1.0)
+        };
+        out.push(Rect::from_min_size(pos2(x, rect.top()), vec2(cw, rect.height())));
+        x += cw + gap;
+    }
+    out
+}
+
 pub fn glass_table_header(ui: &mut Ui, theme: &GlassTheme, columns: &[(&str, f32)]) {
     let total_w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(total_w, 30.0), Sense::hover());
@@ -2011,18 +2067,70 @@ pub fn glass_table_header(ui: &mut Ui, theme: &GlassTheme, columns: &[(&str, f32
         [pos2(rect.left(), rect.bottom() - 0.5), pos2(rect.right(), rect.bottom() - 0.5)],
         Stroke::new(1.0, theme.divider()),
     );
-    let mut x = rect.left() + 12.0;
-    for &(title, weight) in columns {
-        let cw = (total_w - 24.0) * weight.clamp(0.05, 1.0);
-        ui.painter().text(
-            pos2(x, rect.center().y),
-            Align2::LEFT_CENTER,
-            title,
-            fonts::semibold(11.5),
-            theme.text_secondary(),
+    let weights: Vec<f32> = columns.iter().map(|&(_, w)| w).collect();
+    let col_rects = table_col_rects(rect, &weights, 8.0);
+    for ((title, _), cr) in columns.iter().zip(col_rects.into_iter()) {
+        let mut job = egui::text::LayoutJob::single_section(
+            (*title).to_owned(),
+            egui::text::TextFormat {
+                font_id: fonts::semibold(11.5),
+                color: theme.text_secondary(),
+                ..Default::default()
+            },
         );
-        x += cw;
+        job.wrap = egui::text::TextWrapping {
+            max_width: cr.width().max(12.0),
+            max_rows: 1,
+            overflow_character: Some('…'),
+            break_anywhere: false,
+        };
+        let g = ui.painter().layout_job(job);
+        ui.painter()
+            .galley(pos2(cr.left(), cr.center().y - g.size().y * 0.5), g, theme.text_secondary());
     }
+}
+
+/// Shared Fluent 2 single-line text input (`4px` radius, subtle well, accent bottom focus underline).
+pub fn glass_text_input(
+    ui: &mut Ui,
+    theme: &GlassTheme,
+    id_salt: &str,
+    text: &mut String,
+    placeholder: &str,
+    width: f32,
+) -> Response {
+    let (rect, _) = ui.allocate_exact_size(vec2(width.max(80.0), 32.0), Sense::hover());
+    let cr = CornerRadius::same(4);
+    let edit_id = ui.id().with(("fluent_text_input", id_salt));
+    let has_focus = ui.memory(|m| m.has_focus(edit_id));
+    let painter = ui.painter();
+    painter.rect_filled(rect, cr, theme.well_fill());
+    painter.rect_stroke(rect, cr, Stroke::new(1.0, theme.button_border()), StrokeKind::Inside);
+    let bottom_c = if has_focus {
+        theme.accent
+    } else {
+        theme.input_bottom_border()
+    };
+    let bottom_w = if has_focus { 2.0 } else { 1.5 };
+    painter.line_segment(
+        [pos2(rect.left() + 2.0, rect.bottom() - 0.8), pos2(rect.right() - 2.0, rect.bottom() - 0.8)],
+        Stroke::new(bottom_w, bottom_c),
+    );
+    let inner = rect.shrink2(vec2(10.0, 4.0));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.add(
+        TextEdit::singleline(text)
+            .id(edit_id)
+            .frame(false)
+            .desired_width(inner.width())
+            .font(fonts::regular(13.0))
+            .text_color(theme.text_primary())
+            .hint_text(egui::RichText::new(placeholder).color(theme.text_muted())),
+    )
 }
 
 pub fn glass_list_row<R>(
@@ -2160,9 +2268,8 @@ pub fn glass_modal_frame<R>(
         .fixed_pos(screen.min)
         .show(ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-            let scrim_a = (t * if theme.is_dark_visual() { 130.0 } else { 72.0 }) as u8;
             ui.painter()
-                .rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0, 0, 0, scrim_a));
+                .rect_filled(r, CornerRadius::ZERO, theme.modal_scrim(t));
             if resp.clicked() && open {
                 should_close = true;
             }

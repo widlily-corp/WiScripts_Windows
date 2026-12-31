@@ -4,7 +4,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
-use egui::{vec2, Align, Color32, CornerRadius, Id, Layout, RichText, Sense, Stroke, TextEdit, Ui, Vec2};
+use egui::{vec2, Align, CornerRadius, Id, Layout, RichText, Sense, Stroke, TextEdit, Ui, Vec2};
 use wiscripts_windows_lib::storage::analyzer::{
     cancel_scan, scan_directory_tree, DiskScanProgressPayload, DiskScanResult, RankedFsItem,
 };
@@ -312,13 +312,13 @@ impl StorageUtilitiesView {
                                     format!(
                                         "{} объект(ов)   {}",
                                         target.paths.len(),
-                                        format_bytes(target.total_bytes)
+                                        format_bytes(target.total_bytes, ru)
                                     )
                                 } else {
                                     format!(
                                         "{} item(s)   {}",
                                         target.paths.len(),
-                                        format_bytes(target.total_bytes)
+                                        format_bytes(target.total_bytes, ru)
                                     )
                                 })
                                 .font(fonts::mono(12.0))
@@ -405,9 +405,9 @@ impl StorageUtilitiesView {
                         fluent_checkbox(ui, &theme, &mut self.dry_run);
                         ui.label(
                             RichText::new(if ru {
-                                "Режим Dry-run (только предпросмотр без удаления)"
+                                "Режим Dry-Run (только предпросмотр без удаления)"
                             } else {
-                                "Dry-run mode (preview only, delete nothing)"
+                                "Dry-Run mode (preview only, delete nothing)"
                             })
                             .font(fonts::regular(12.0))
                             .color(theme.text_secondary()),
@@ -518,21 +518,21 @@ impl StorageUtilitiesView {
             if self.dry_run {
                 ctx.toast(
                     if ru {
-                        "Удаление (Dry-run)"
+                        "Удаление (Dry-Run)"
                     } else {
-                        "Deletion (Dry-run)"
+                        "Deletion (Dry-Run)"
                     },
                     if ru {
                         format!(
                             "Предпросмотр: {} объект(ов), ~{}. Файлы не удалены.",
                             target.paths.len(),
-                            format_bytes(target.total_bytes)
+                            format_bytes(target.total_bytes, ru)
                         )
                     } else {
                         format!(
                             "Preview: {} item(s), ~{}. No files were deleted.",
                             target.paths.len(),
-                            format_bytes(target.total_bytes)
+                            format_bytes(target.total_bytes, ru)
                         )
                     },
                     BadgeTone::Info,
@@ -584,11 +584,7 @@ impl StorageUtilitiesView {
             return;
         }
 
-        let free_color = if theme.is_dark_visual() {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 36)
-        } else {
-            Color32::from_rgba_unmultiplied(0, 0, 0, 28)
-        };
+        let free_color = theme.track_bg();
 
         for d in &drives {
             let selected = self.selected_drive == d.mount_point;
@@ -601,9 +597,9 @@ impl StorageUtilitiesView {
                 theme.accent
             };
 
-            let used_label = format_bytes(d.used_bytes);
-            let free_label = format_bytes(d.available_bytes);
-            let total_label = format_bytes(d.total_bytes);
+            let used_label = format_bytes(d.used_bytes, ru);
+            let free_label = format_bytes(d.available_bytes, ru);
+            let total_label = format_bytes(d.total_bytes, ru);
 
             let opts = if selected {
                 CardOptions::elevated()
@@ -704,7 +700,7 @@ impl StorageUtilitiesView {
         do_open_path: &mut Option<String>,
     ) {
         glass_card(ui, theme, CardOptions::base().with_padding(16.0, 12.0), |ui| {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(if ru { "Путь:" } else { "Path:" })
                         .font(fonts::semibold(12.5))
@@ -719,7 +715,7 @@ impl StorageUtilitiesView {
                     ui.add(
                         TextEdit::singleline(&mut self.scan_path_input)
                             .frame(false)
-                            .desired_width(290.0)
+                            .desired_width((ui.available_width() * 0.42).clamp(180.0, 290.0))
                             .font(fonts::mono(12.0))
                             .text_color(theme.text_primary())
                             .hint_text(r"C:\Users\..."),
@@ -774,7 +770,7 @@ impl StorageUtilitiesView {
                             ),
                             BadgeTone::Info,
                         );
-                        glass_badge(ui, theme, &format_bytes(prog.total_bytes_scanned), BadgeTone::Success);
+                        glass_badge(ui, theme, &format_bytes(prog.total_bytes_scanned, ru), BadgeTone::Success);
                         ui.label(
                             RichText::new(shorten_path(&prog.current_path, 70))
                                 .font(fonts::mono(11.0))
@@ -830,7 +826,7 @@ impl StorageUtilitiesView {
             return;
         };
 
-        let total_str = format_bytes(result.total_bytes);
+        let total_str = format_bytes(result.total_bytes, ru);
         let root_short = shorten_path(&result.root_path, 26);
         let files_str = format!("{}", result.total_files);
         let dirs_str = format!("{}", result.total_dirs);
@@ -953,133 +949,172 @@ impl StorageUtilitiesView {
             for (idx, item) in filtered.iter().take(60).enumerate() {
                 let status = self.check_protection(&item.path);
                 let checked = self.selected_paths.contains(&item.path);
-                glass_list_row(ui, theme, idx, 46.0, |ui| {
-                    ui.horizontal(|ui| {
-                        let avail = ui.available_width();
-                        ui.allocate_ui_with_layout(
-                            vec2((avail * 0.48).max(160.0), 34.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                if !status.is_protected {
-                                    let mut c = checked;
-                                    if fluent_checkbox(ui, theme, &mut c).changed() {
-                                        if c {
-                                            self.selected_paths.insert(item.path.clone());
-                                        } else {
-                                            self.selected_paths.remove(&item.path);
-                                        }
-                                    }
-                                    ui.add_space(4.0);
+                glass_list_row(ui, theme, idx, 50.0, |ui| {
+                    let row_w = ui.available_width().max(260.0);
+                    let w0 = row_w * 0.48;
+                    let w1 = row_w * 0.16;
+                    let w2 = row_w * 0.22;
+                    let w3 = (row_w - w0 - w1 - w2).max(68.0);
+                    let (row_rect, _) = ui.allocate_exact_size(vec2(row_w, 40.0), Sense::hover());
+                    let x0 = row_rect.left();
+                    let x1 = x0 + w0;
+                    let x2 = x1 + w1;
+                    let x3 = x2 + w2;
+                    let y0 = row_rect.top();
+                    let h = row_rect.height();
+                    let col_rect = |l: f32, w: f32| {
+                        egui::Rect::from_min_size(egui::pos2(l, y0), vec2((w - 8.0).max(24.0), h))
+                    };
+
+                    // Col 0: Checkbox + icon + name/path
+                    {
+                        let r = col_rect(x0, w0);
+                        let mut cui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(r)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        cui.set_clip_rect(r.intersect(ui.clip_rect()));
+                        if !status.is_protected {
+                            let mut c = checked;
+                            if fluent_checkbox(&mut cui, theme, &mut c).changed() {
+                                if c {
+                                    self.selected_paths.insert(item.path.clone());
                                 } else {
-                                    ui.add_space(24.0);
+                                    self.selected_paths.remove(&item.path);
                                 }
-                                icons::widget(
-                                    ui,
-                                    if item.is_dir { Icon::Folder } else { Icon::Layers },
-                                    15.0,
-                                    theme.text_secondary(),
-                                );
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(shorten_path(&item.name, 40))
-                                            .font(fonts::semibold(12.5))
-                                            .color(theme.text_primary()),
-                                    )
-                                    .on_hover_text(&item.path);
-                                    ui.label(
-                                        RichText::new(shorten_path(&item.path, 52))
-                                            .font(fonts::mono(10.5))
-                                            .color(theme.text_muted()),
-                                    );
-                                });
-                            },
-                        );
-
-                        ui.allocate_ui_with_layout(
-                            vec2((avail * 0.16).max(80.0), 34.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                protection_badge(ui, theme, &status, ru);
-                            },
-                        );
-
-                        ui.allocate_ui_with_layout(
-                            vec2((avail * 0.22).max(100.0), 34.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(format_bytes(item.size_bytes))
-                                            .font(fonts::mono(12.0))
-                                            .color(theme.text_primary()),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!("{:.1}%", item.percentage_of_total))
-                                            .font(fonts::mono(10.5))
-                                            .color(theme.text_muted()),
-                                    );
-                                });
-                                progress_bar(
-                                    ui,
-                                    theme,
-                                    (item.percentage_of_total as f32 / 100.0).clamp(0.0, 1.0),
-                                    4.0,
-                                    Some(if status.is_protected {
-                                        theme.warning()
-                                    } else {
-                                        theme.accent
-                                    }),
-                                );
-                            },
-                        );
-
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if !status.is_protected
-                                && glass_icon_button(
-                                    ui,
-                                    theme,
-                                    Icon::Trash,
-                                    26.0,
-                                    if ru { "Удалить" } else { "Delete" },
-                                    Some(theme.danger()),
-                                )
-                                .clicked()
-                            {
-                                self.pending_delete = Some(DeleteTarget {
-                                    paths: vec![item.path.clone()],
-                                    total_bytes: item.size_bytes,
-                                    permanent: self.permanent_delete_choice,
-                                    use_profile_delete: false,
-                                });
                             }
-                            if glass_icon_button(
-                                ui,
+                            cui.add_space(4.0);
+                        } else {
+                            cui.add_space(24.0);
+                        }
+                        icons::widget(
+                            &mut cui,
+                            if item.is_dir { Icon::Folder } else { Icon::Layers },
+                            15.0,
+                            theme.text_secondary(),
+                        );
+                        cui.add_space(2.0);
+                        cui.vertical(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&item.name)
+                                        .font(fonts::semibold(12.5))
+                                        .color(theme.text_primary()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&item.path);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&item.path)
+                                        .font(fonts::mono(10.5))
+                                        .color(theme.text_muted()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
+
+                    // Col 1: Guardrail badge
+                    {
+                        let r = col_rect(x1, w1);
+                        let mut cui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(r)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        cui.set_clip_rect(r.intersect(ui.clip_rect()));
+                        protection_badge(&mut cui, theme, &status, ru);
+                    }
+
+                    // Col 2: Size + progress bar
+                    {
+                        let r = col_rect(x2, w2);
+                        let mut cui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(r)
+                                .layout(Layout::top_down(Align::Min)),
+                        );
+                        cui.set_clip_rect(r.intersect(ui.clip_rect()));
+                        cui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format_bytes(item.size_bytes, ru))
+                                    .font(fonts::mono(12.0))
+                                    .color(theme.text_primary()),
+                            );
+                            ui.label(
+                                RichText::new(format!("{:.1}%", item.percentage_of_total))
+                                    .font(fonts::mono(10.5))
+                                    .color(theme.text_muted()),
+                            );
+                        });
+                        progress_bar(
+                            &mut cui,
+                            theme,
+                            (item.percentage_of_total as f32 / 100.0).clamp(0.0, 1.0),
+                            4.0,
+                            Some(if status.is_protected {
+                                theme.warning()
+                            } else {
+                                theme.accent
+                            }),
+                        );
+                    }
+
+                    // Col 3: Actions
+                    {
+                        let r = egui::Rect::from_min_size(egui::pos2(x3, y0), vec2(w3, h));
+                        let mut cui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(r)
+                                .layout(Layout::right_to_left(Align::Center)),
+                        );
+                        if !status.is_protected
+                            && glass_icon_button(
+                                &mut cui,
                                 theme,
-                                Icon::ExternalLink,
+                                Icon::Trash,
                                 26.0,
-                                if ru { "Открыть в проводнике" } else { "Open in Explorer" },
-                                None,
+                                if ru { "Удалить" } else { "Delete" },
+                                Some(theme.danger()),
                             )
                             .clicked()
-                            {
-                                *do_open_path = Some(item.path.clone());
-                            }
-                            if item.is_dir
-                                && glass_icon_button(
-                                    ui,
-                                    theme,
-                                    Icon::FolderSearch,
-                                    26.0,
-                                    if ru { "Сканировать глубже" } else { "Drill down" },
-                                    Some(theme.accent_text()),
-                                )
-                                .clicked()
-                            {
-                                self.scan_path_input = item.path.clone();
-                                *do_start = Some(item.path.clone());
-                            }
-                        });
-                    });
+                        {
+                            self.pending_delete = Some(DeleteTarget {
+                                paths: vec![item.path.clone()],
+                                total_bytes: item.size_bytes,
+                                permanent: self.permanent_delete_choice,
+                                use_profile_delete: false,
+                            });
+                        }
+                        if glass_icon_button(
+                            &mut cui,
+                            theme,
+                            Icon::ExternalLink,
+                            26.0,
+                            if ru { "Открыть в проводнике" } else { "Open in Explorer" },
+                            None,
+                        )
+                        .clicked()
+                        {
+                            *do_open_path = Some(item.path.clone());
+                        }
+                        if item.is_dir
+                            && glass_icon_button(
+                                &mut cui,
+                                theme,
+                                Icon::FolderSearch,
+                                26.0,
+                                if ru { "Сканировать глубже" } else { "Drill down" },
+                                Some(theme.accent_text()),
+                            )
+                            .clicked()
+                        {
+                            self.scan_path_input = item.path.clone();
+                            *do_start = Some(item.path.clone());
+                        }
+                    }
                 });
             }
         });
@@ -1205,95 +1240,127 @@ impl StorageUtilitiesView {
             for (idx, file) in filtered.iter().enumerate() {
                 let checked = self.selected_paths.contains(&file.path);
                 let status = self.check_protection(&file.path);
-                glass_list_row(ui, theme, idx, 44.0, |ui| {
-                    ui.horizontal(|ui| {
-                        let avail = ui.available_width();
-                        ui.allocate_ui_with_layout(
-                            vec2((avail * 0.54).max(160.0), 30.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                if !status.is_protected {
-                                    let mut c = checked;
-                                    if fluent_checkbox(ui, theme, &mut c).changed() {
-                                        if c {
-                                            self.selected_paths.insert(file.path.clone());
-                                        } else {
-                                            self.selected_paths.remove(&file.path);
-                                        }
-                                    }
-                                    ui.add_space(4.0);
-                                }
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(&file.name)
-                                            .font(fonts::semibold(12.5))
-                                            .color(theme.text_primary()),
-                                    )
-                                    .on_hover_text(&file.path);
-                                    ui.label(
-                                        RichText::new(shorten_path(&file.path, 58))
-                                            .font(fonts::mono(10.5))
-                                            .color(theme.text_muted()),
-                                    );
-                                });
-                            },
+                glass_list_row(ui, theme, idx, 48.0, |ui| {
+                    let row_w = ui.available_width().max(260.0);
+                    let w0 = row_w * 0.54;
+                    let w1 = row_w * 0.12;
+                    let w2 = row_w * 0.18;
+                    let w3 = (row_w - w0 - w1 - w2).max(56.0);
+                    let (row_rect, _) = ui.allocate_exact_size(vec2(row_w, 38.0), Sense::hover());
+                    let x0 = row_rect.left();
+                    let x1 = x0 + w0;
+                    let x2 = x1 + w1;
+                    let x3 = x2 + w2;
+                    let y0 = row_rect.top();
+                    let h = row_rect.height();
+                    let col_rect = |l: f32, w: f32| {
+                        egui::Rect::from_min_size(egui::pos2(l, y0), vec2((w - 8.0).max(24.0), h))
+                    };
+
+                    {
+                        let r = col_rect(x0, w0);
+                        let mut cui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(r)
+                                .layout(Layout::left_to_right(Align::Center)),
                         );
-                        ui.allocate_ui_with_layout(
-                            vec2((avail * 0.12).max(60.0), 30.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                let ext = if file.extension.is_empty() {
-                                    "BIN".to_string()
+                        cui.set_clip_rect(r.intersect(ui.clip_rect()));
+                        if !status.is_protected {
+                            let mut c = checked;
+                            if fluent_checkbox(&mut cui, theme, &mut c).changed() {
+                                if c {
+                                    self.selected_paths.insert(file.path.clone());
                                 } else {
-                                    file.extension.to_uppercase()
-                                };
-                                glass_badge(ui, theme, &ext, BadgeTone::Neutral);
-                            },
-                        );
-                        ui.allocate_ui_with_layout(
-                            vec2((avail * 0.18).max(80.0), 30.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.label(
-                                    RichText::new(format_bytes(file.size_bytes))
-                                        .font(fonts::mono(12.0))
-                                        .color(theme.text_primary()),
-                                );
-                            },
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if !status.is_protected
-                                && glass_icon_button(
-                                    ui,
-                                    theme,
-                                    Icon::Trash,
-                                    26.0,
-                                    if ru { "Удалить" } else { "Delete" },
-                                    Some(theme.danger()),
-                                )
-                                .clicked()
-                            {
-                                self.pending_delete = Some(DeleteTarget {
-                                    paths: vec![file.path.clone()],
-                                    total_bytes: file.size_bytes,
-                                    permanent: true,
-                                    use_profile_delete: true,
-                                });
+                                    self.selected_paths.remove(&file.path);
+                                }
                             }
-                            if glass_icon_button(
-                                ui,
+                            cui.add_space(4.0);
+                        }
+                        cui.vertical(|ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&file.name)
+                                        .font(fonts::semibold(12.5))
+                                        .color(theme.text_primary()),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&file.path);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&file.path)
+                                        .font(fonts::mono(10.5))
+                                        .color(theme.text_muted()),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
+                    {
+                        let r = col_rect(x1, w1);
+                        let mut cui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(r)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        let ext = if file.extension.is_empty() {
+                            "BIN".to_string()
+                        } else {
+                            file.extension.to_uppercase()
+                        };
+                        glass_badge(&mut cui, theme, &ext, BadgeTone::Neutral);
+                    }
+                    {
+                        let r = col_rect(x2, w2);
+                        let mut cui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(r)
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        cui.label(
+                            RichText::new(format_bytes(file.size_bytes, ru))
+                                .font(fonts::mono(12.0))
+                                .color(theme.text_primary()),
+                        );
+                    }
+                    {
+                        let r = egui::Rect::from_min_size(egui::pos2(x3, y0), vec2(w3, h));
+                        let mut cui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(r)
+                                .layout(Layout::right_to_left(Align::Center)),
+                        );
+                        if !status.is_protected
+                            && glass_icon_button(
+                                &mut cui,
                                 theme,
-                                Icon::ExternalLink,
+                                Icon::Trash,
                                 26.0,
-                                if ru { "Показать в проводнике" } else { "Reveal in Explorer" },
-                                None,
+                                if ru { "Удалить" } else { "Delete" },
+                                Some(theme.danger()),
                             )
                             .clicked()
-                            {
-                                *do_open_path = Some(file.path.clone());
-                            }
-                        });
-                    });
+                        {
+                            self.pending_delete = Some(DeleteTarget {
+                                paths: vec![file.path.clone()],
+                                total_bytes: file.size_bytes,
+                                permanent: true,
+                                use_profile_delete: true,
+                            });
+                        }
+                        if glass_icon_button(
+                            &mut cui,
+                            theme,
+                            Icon::ExternalLink,
+                            26.0,
+                            if ru { "Показать в проводнике" } else { "Reveal in Explorer" },
+                            None,
+                        )
+                        .clicked()
+                        {
+                            *do_open_path = Some(file.path.clone());
+                        }
+                    }
                 });
             }
         });
@@ -1402,9 +1469,9 @@ impl StorageUtilitiesView {
             BadgeTone::Info,
             &format!("{} {}", filtered.len(), if ru { "групп дубликатов" } else { "duplicate groups" }),
             &if ru {
-                format!("Можно освободить {}", format_bytes(wasted_total))
+                format!("Можно освободить {}", format_bytes(wasted_total, ru))
             } else {
-                format!("Reclaimable space {}", format_bytes(wasted_total))
+                format!("Reclaimable space {}", format_bytes(wasted_total, ru))
             },
             None,
         );
@@ -1416,7 +1483,7 @@ impl StorageUtilitiesView {
                     glass_badge(
                         ui,
                         theme,
-                        &format!("{} × {}", group.files.len(), format_bytes(group.size_bytes)),
+                        &format!("{} × {}", group.files.len(), format_bytes(group.size_bytes, ru)),
                         BadgeTone::Info,
                     );
                     ui.label(
@@ -1509,7 +1576,7 @@ impl StorageUtilitiesView {
                         "{} {}   {}",
                         res.total_files,
                         if ru { "файлов" } else { "files" },
-                        format_bytes(res.total_bytes)
+                        format_bytes(res.total_bytes, ru)
                     ),
                     if res.is_cancelled {
                         BadgeTone::Warning
@@ -1552,14 +1619,14 @@ impl StorageUtilitiesView {
                         format!(
                             "Удалено {}   освобождено {}   ошибок {}",
                             res.items_deleted,
-                            format_bytes(res.bytes_freed),
+                            format_bytes(res.bytes_freed, ru),
                             res.errors.len()
                         )
                     } else {
                         format!(
                             "Deleted {}   freed {}   errors {}",
                             res.items_deleted,
-                            format_bytes(res.bytes_freed),
+                            format_bytes(res.bytes_freed, ru),
                             res.errors.len()
                         )
                     },
@@ -1588,14 +1655,14 @@ impl StorageUtilitiesView {
                         format!(
                             "Удалено {}   освобождено {}   ошибок {}",
                             res.files_deleted,
-                            format_bytes(res.bytes_freed),
+                            format_bytes(res.bytes_freed, ru),
                             res.errors.len()
                         )
                     } else {
                         format!(
                             "Deleted {}   freed {}   errors {}",
                             res.files_deleted,
-                            format_bytes(res.bytes_freed),
+                            format_bytes(res.bytes_freed, ru),
                             res.errors.len()
                         )
                     },
@@ -1697,20 +1764,32 @@ fn protection_badge(ui: &mut Ui, theme: &GlassTheme, status: &PathProtectionStat
             "CriticalSystem" => if ru { "Система" } else { "Critical" },
             _ => if ru { "Защищено" } else { "Protected" },
         };
-        let resp = glass_badge(ui, theme, label, BadgeTone::Warning);
+        let resp = glass_badge(ui, theme, label, BadgeTone::Neutral);
         if let Some(ref reason) = status.reason {
             let _ = resp.on_hover_text(reason);
         }
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
+fn format_bytes(bytes: u64, ru: bool) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
     const GB: f64 = MB * 1024.0;
     const TB: f64 = GB * 1024.0;
     let b = bytes as f64;
-    if b >= TB {
+    if ru {
+        if b >= TB {
+            format!("{:.2} ТБ", b / TB)
+        } else if b >= GB {
+            format!("{:.2} ГБ", b / GB)
+        } else if b >= MB {
+            format!("{:.1} МБ", b / MB)
+        } else if b >= KB {
+            format!("{:.0} КБ", b / KB)
+        } else {
+            format!("{bytes} Б")
+        }
+    } else if b >= TB {
         format!("{:.2} TB", b / TB)
     } else if b >= GB {
         format!("{:.2} GB", b / GB)

@@ -253,16 +253,21 @@ impl CommandPalette {
                     ui.add_space(22.0);
                 });
             } else {
+                const ROW_H: f32 = 44.0;
+                const ROW_GAP: f32 = 3.0;
+                const VISIBLE_ROWS: f32 = 6.0;
+                let max_scroll_h = VISIBLE_ROWS * ROW_H + (VISIBLE_ROWS - 1.0) * ROW_GAP;
                 ScrollArea::vertical()
                     .id_salt("cmd_palette_scroll")
-                    .max_height(340.0)
+                    .max_height(max_scroll_h)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 3.0;
+                        ui.spacing_mut().item_spacing.y = ROW_GAP;
+                        ui.set_width(ui.available_width());
                         for (idx, entry) in entries.iter().enumerate() {
                             let is_sel = idx == self.selected;
                             let w = ui.available_width();
-                            let h = 44.0;
+                            let h = ROW_H;
                             let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
                             let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
                             let h_t = animate_hover(ui, modal_id.with(("cp_row", idx)), resp.hovered());
@@ -334,16 +339,34 @@ impl CommandPalette {
                             }
 
                             let text_x = rect.left() + 44.0;
-                            painter.text(
-                                pos2(text_x, rect.center().y - 7.5),
-                                egui::Align2::LEFT_CENTER,
+                            let right_reserve = if admin { 44.0 } else { 28.0 };
+                            let text_max_w = (rect.right() - right_reserve - text_x).max(60.0);
+                            let paint_ell = |y_center: f32, text: &str, font: egui::FontId, color: Color32| {
+                                let mut job = egui::text::LayoutJob::single_section(
+                                    text.to_owned(),
+                                    egui::text::TextFormat {
+                                        font_id: font,
+                                        color,
+                                        ..Default::default()
+                                    },
+                                );
+                                job.wrap = egui::text::TextWrapping {
+                                    max_width: text_max_w,
+                                    max_rows: 1,
+                                    overflow_character: Some('…'),
+                                    break_anywhere: false,
+                                };
+                                let g = painter.layout_job(job);
+                                painter.galley(pos2(text_x, y_center - g.size().y * 0.5), g, color);
+                            };
+                            paint_ell(
+                                rect.center().y - 7.5,
                                 title,
                                 fonts::semibold(13.0),
                                 lerp_color(theme.text_secondary(), theme.text_primary(), if is_sel { 1.0 } else { 0.85 }),
                             );
-                            painter.text(
-                                pos2(text_x, rect.center().y + 8.5),
-                                egui::Align2::LEFT_CENTER,
+                            paint_ell(
+                                rect.center().y + 8.5,
                                 subtitle,
                                 fonts::regular(11.0),
                                 theme.text_muted(),
@@ -376,8 +399,11 @@ impl CommandPalette {
                     });
             }
 
-            // Subtle hint footer
-            ui.add_space(6.0);
+            // Subtle hint footer cleanly separated from scroll viewport.
+            ui.add_space(10.0);
+            let (fdiv, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().rect_filled(fdiv, CornerRadius::ZERO, theme.divider());
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.label(
                     egui::RichText::new(if is_ru {
@@ -388,7 +414,6 @@ impl CommandPalette {
                     .font(fonts::mono(10.5))
                     .color(theme.text_muted()),
                 );
-                let _ = GlassElevation::Modal;
             });
         });
 

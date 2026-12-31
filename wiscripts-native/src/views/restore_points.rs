@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use egui::{Align, CornerRadius, Id, Layout, RichText, Sense, Stroke, TextEdit, Ui, Vec2};
+use egui::{vec2, Align, CornerRadius, Id, Layout, RichText, Sense, Stroke, TextEdit, Ui, Vec2};
 use wiscripts_windows_lib::runner::ExecutedAction;
 use wiscripts_windows_lib::system_restore::{
     create_restore_point_with_seq, get_restore_points, restore_system_point, RestorePoint,
@@ -124,7 +124,7 @@ impl RestorePointsView {
                     glass_switch(ui, &theme, &mut self.dry_run);
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("Dry-run")
+                        RichText::new("Dry-Run")
                             .font(fonts::semibold(12.0))
                             .color(theme.text_secondary()),
                     );
@@ -231,13 +231,21 @@ impl RestorePointsView {
             loading_shimmer(ui, &theme, 68.0, 8);
         } else if let Some(ref err) = self.points_slot.error {
             let clean_err = format_restore_error(err, ru);
-            fluent_info_bar(
-                ui,
-                &theme,
-                BadgeTone::Danger,
-                if ru { "Ошибка загрузки" } else { "Load Error" },
-                &clean_err,
-                None,
+            let full_w = ui.available_width();
+            ui.allocate_ui_with_layout(
+                vec2(full_w, 0.0),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    ui.set_min_width(full_w);
+                    fluent_info_bar(
+                        ui,
+                        &theme,
+                        BadgeTone::Danger,
+                        if ru { "Ошибка загрузки" } else { "Load Error" },
+                        &clean_err,
+                        None,
+                    );
+                },
             );
         } else if let Some(points) = self.points_slot.data.clone() {
             if points.is_empty() {

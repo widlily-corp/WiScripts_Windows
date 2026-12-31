@@ -13,12 +13,12 @@ fn main() {
         res.set("FileDescription", "WiScripts Windows (Native Pure Mica)");
         res.set("CompanyName", "WiScripts Team");
         res.set("LegalCopyright", "WiScripts");
-        res.set("FileVersion", "2.0.0.0");
-        res.set("ProductVersion", "2.0.0.0");
+        res.set("FileVersion", "2.0.1.0");
+        res.set("ProductVersion", "2.0.1.0");
         res.set("OriginalFilename", "wiscripts_windows.exe");
         res.set_manifest(
             r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="2.0.0.0" processorArchitecture="*" name="com.wiscripts.native" type="win32" />
+  <assemblyIdentity version="2.0.1.0" processorArchitecture="*" name="com.wiscripts.native" type="win32" />
   <description>WiScripts Windows Native Pure Mica</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>

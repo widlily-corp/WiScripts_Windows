@@ -208,11 +208,11 @@ impl OdtView {
                     ui,
                     ctx.theme,
                     if is_valid {
-                        if ru { "XML ВАЛИДЕН" } else { "VALID XML" }
+                        if ru { "XML валиден" } else { "Valid XML" }
                     } else if ru {
-                        "ОШИБКА КОНФИГА"
+                        "Ошибка конфига"
                     } else {
-                        "INVALID"
+                        "Invalid"
                     },
                     if is_valid {
                         BadgeTone::Success
@@ -264,12 +264,15 @@ impl OdtView {
         let cols = if wide { 2 } else { 1 };
 
         ui.columns(cols, |columns| {
-            // LEFT: Controls on calm Mica surface
+            // LEFT: Controls on calm Mica surface (balanced height with right preview)
             widgets::glass_card(
                 &mut columns[0],
                 ctx.theme,
                 CardOptions::elevated().with_padding(16.0, 14.0),
                 |ui| {
+                    if wide {
+                        ui.set_min_height(468.0);
+                    }
                     ui.label(
                         egui::RichText::new(if ru { "Редакция (Products)" } else { "Edition (Products)" })
                             .font(fonts::semibold(13.0))
@@ -435,6 +438,7 @@ impl OdtView {
                         {
                             config_changed = true;
                         }
+                        ui.add_space(8.0);
                         ui.label(
                             egui::RichText::new(if ru {
                                 "Удалить старые MSI-версии"
@@ -452,6 +456,7 @@ impl OdtView {
                         {
                             config_changed = true;
                         }
+                        ui.add_space(8.0);
                         ui.label(
                             egui::RichText::new(if ru {
                                 "Автоматически принять EULA"
@@ -500,6 +505,9 @@ impl OdtView {
                 ctx.theme,
                 CardOptions::elevated().with_padding(16.0, 14.0),
                 |ui| {
+                    if wide {
+                        ui.set_min_height(468.0);
+                    }
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new("configuration.xml")
@@ -551,8 +559,9 @@ impl OdtView {
 
                     egui::ScrollArea::vertical()
                         .id_salt("odt_xml_preview_scroll")
-                        .max_height(310.0)
+                        .max_height(330.0)
                         .show(ui, |ui| {
+                            ui.set_min_height(if wide { 310.0 } else { 180.0 });
                             ui.add(
                                 egui::Label::new(
                                     egui::RichText::new(&self.xml_cache)
@@ -575,14 +584,15 @@ impl OdtView {
                         widgets::glass_switch(ui, ctx.theme, &mut self.dry_run);
                         ui.add_space(8.0);
                         ui.label(
-                            egui::RichText::new(if ru {
-                                "Dry-Run (проверить команды без запуска)"
-                            } else {
-                                "Dry-Run preview mode"
-                            })
-                            .font(fonts::semibold(12.2))
-                            .color(ctx.theme.text_primary()),
-                        );
+                            egui::RichText::new("Dry-Run")
+                                .font(fonts::semibold(12.2))
+                                .color(ctx.theme.text_primary()),
+                        )
+                        .on_hover_text(if ru {
+                            "Проверить команды без запуска установки"
+                        } else {
+                            "Preview commands without installing"
+                        });
                     });
 
                     ui.add_space(10.0);

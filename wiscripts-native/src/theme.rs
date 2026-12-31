@@ -405,6 +405,133 @@ impl GlassTheme {
         self.accent
     }
 
+    /// Distinct slate-indigo token for Standby memory segments (readable in Dark & Light).
+    pub fn standby_memory(&self) -> Color32 {
+        lerp_color(
+            Color32::from_rgb(92, 108, 152),
+            Color32::from_rgb(100, 116, 158),
+            self.dark_mix,
+        )
+    }
+
+    /// Card hover background surface token.
+    pub fn card_hover_fill(&self, base_alpha: u8) -> Color32 {
+        if self.is_dark_visual() {
+            with_alpha(Color32::WHITE, base_alpha.saturating_add(9))
+        } else {
+            with_alpha(Color32::from_rgb(248, 248, 248), base_alpha.saturating_add(16))
+        }
+    }
+
+    /// Crisp subtle highlight stroke for accent buttons.
+    pub fn accent_border_highlight(&self) -> Color32 {
+        lerp_color(
+            Color32::from_rgba_unmultiplied(0, 0, 0, 28),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+            self.dark_mix,
+        )
+    }
+
+    /// Legible disabled primary button fill (avoids invisible white-on-pale-blue in Light mode).
+    pub fn disabled_primary_fill(&self) -> Color32 {
+        lerp_color(
+            Color32::from_rgba_unmultiplied(0, 0, 0, 26),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            self.dark_mix,
+        )
+    }
+
+    /// Legible disabled primary button text.
+    pub fn disabled_primary_text(&self) -> Color32 {
+        lerp_color(
+            Color32::from_rgba_unmultiplied(26, 26, 26, 128),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 110),
+            self.dark_mix,
+        )
+    }
+
+    /// Outer ring fill for Fluent slider knobs.
+    pub fn slider_knob_outer(&self) -> Color32 {
+        lerp_color(
+            Color32::WHITE,
+            Color32::from_rgb(69, 69, 69),
+            self.dark_mix,
+        )
+    }
+
+    /// Bottom rule on unfocused WinUI 3 text inputs.
+    pub fn input_bottom_border(&self) -> Color32 {
+        lerp_color(
+            Color32::from_rgba_unmultiplied(0, 0, 0, 115),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 115),
+            self.dark_mix,
+        )
+    }
+
+    /// Dimmed modal scrim backdrop color scaled by `t` (`0.0..=1.0`).
+    pub fn modal_scrim(&self, t: f32) -> Color32 {
+        let max_a = lerp_f32(72.0, 130.0, self.dark_mix);
+        let a = (t.clamp(0.0, 1.0) * max_a).round() as u8;
+        Color32::from_rgba_unmultiplied(0, 0, 0, a)
+    }
+
+    /// WinUI 3 InfoBar `(background, border, badge_color)` tokens.
+    pub fn info_bar_warning(&self) -> (Color32, Color32, Color32) {
+        (
+            lerp_color(
+                Color32::from_rgba_unmultiplied(255, 244, 206, 225),
+                Color32::from_rgba_unmultiplied(67, 53, 25, 195),
+                self.dark_mix,
+            ),
+            lerp_color(
+                Color32::from_rgba_unmultiplied(157, 93, 0, 48),
+                Color32::from_rgba_unmultiplied(252, 225, 0, 48),
+                self.dark_mix,
+            ),
+            self.warning(),
+        )
+    }
+
+    pub fn info_bar_danger(&self) -> (Color32, Color32, Color32) {
+        (
+            lerp_color(
+                Color32::from_rgba_unmultiplied(253, 231, 233, 225),
+                Color32::from_rgba_unmultiplied(68, 39, 38, 195),
+                self.dark_mix,
+            ),
+            with_alpha(self.danger(), 72),
+            self.danger(),
+        )
+    }
+
+    pub fn info_bar_success(&self) -> (Color32, Color32, Color32) {
+        (
+            lerp_color(
+                Color32::from_rgba_unmultiplied(223, 246, 221, 225),
+                Color32::from_rgba_unmultiplied(57, 61, 27, 190),
+                self.dark_mix,
+            ),
+            with_alpha(self.success(), 64),
+            self.success(),
+        )
+    }
+
+    pub fn info_bar_info(&self) -> (Color32, Color32, Color32) {
+        (
+            lerp_color(
+                Color32::from_rgba_unmultiplied(234, 242, 252, 220),
+                Color32::from_rgba_unmultiplied(112, 134, 168, 36),
+                self.dark_mix,
+            ),
+            lerp_color(
+                Color32::from_rgba_unmultiplied(0, 103, 192, 42),
+                Color32::from_rgba_unmultiplied(154, 180, 218, 46),
+                self.dark_mix,
+            ),
+            self.accent,
+        )
+    }
+
     /// Pure Mica Alt WGSL palette: `[bg_base, bg_bot, tint_top_left, tint_bottom_right, unused]`.
     pub fn aurora_shader_palette(&self) -> [[f32; 4]; 5] {
         let base = lerp_color(

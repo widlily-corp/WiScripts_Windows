@@ -81,6 +81,18 @@ impl CategoryFilter {
     }
 }
 
+fn ru_plural<'a>(n: usize, one: &'a str, few: &'a str, many: &'a str) -> &'a str {
+    let m10 = n % 10;
+    let m100 = n % 100;
+    if m10 == 1 && m100 != 11 {
+        one
+    } else if (2..=4).contains(&m10) && !(12..=14).contains(&m100) {
+        few
+    } else {
+        many
+    }
+}
+
 /// View state for the Autoruns persistence scanner tab.
 pub struct AutorunsView {
     scan_slot: PolledSlot<Vec<AutorunEntry>>,
@@ -138,10 +150,14 @@ impl AutorunsView {
                 self.status_line = Some((err.clone(), BadgeTone::Danger));
                 ctx.toast(title, err, BadgeTone::Danger);
             } else if let Some(ref entries) = self.scan_slot.data {
+                let n = entries.len();
                 let msg = if ru {
-                    format!("Найдено {} записей автозапуска", entries.len())
+                    format!(
+                        "Найдено {n} {}",
+                        ru_plural(n, "запись автозапуска", "записи автозапуска", "записей автозапуска")
+                    )
                 } else {
-                    format!("Found {} autorun entries", entries.len())
+                    format!("Found {n} autorun entries")
                 };
                 self.status_line = Some((msg, BadgeTone::Success));
             }
@@ -320,9 +336,10 @@ impl AutorunsView {
 
                 if any_busy {
                     ui.add(egui::Spinner::new().color(ctx.theme.accent));
+                    ui.add_space(6.0);
                 }
 
-                ui.add_space(6.0);
+                ui.add_space(10.0);
                 ui.label(
                     egui::RichText::new("Dry-Run")
                         .font(fonts::regular(12.2))
@@ -493,7 +510,8 @@ impl AutorunsView {
         if let Some((ref msg, tone)) = self.status_line {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                widgets::glass_badge(ui, ctx.theme, if ru { "СТАТУС" } else { "STATUS" }, tone);
+                widgets::glass_badge(ui, ctx.theme, if ru { "Статус" } else { "Status" }, tone);
+                ui.add_space(8.0);
                 ui.label(
                     egui::RichText::new(msg)
                         .font(fonts::regular(12.0))
@@ -654,17 +672,18 @@ impl AutorunsView {
                                         _ => ctx.theme.success(),
                                     };
                                     let (bar_r, _) =
-                                        ui.allocate_exact_size(vec2(3.0, 36.0), Sense::hover());
+                                        ui.allocate_exact_size(vec2(3.0, 38.0), Sense::hover());
                                     ui.painter().rect_filled(
                                         bar_r,
                                         CornerRadius::same(2),
                                         with_alpha(bar_color, if entry.enabled { 215 } else { 90 }),
                                     );
-                                    ui.add_space(6.0);
+                                    ui.add_space(10.0);
 
                                     ui.vertical(|ui| {
-                                        let max_info_w = (ui.available_width() - 320.0).max(180.0);
+                                        let max_info_w = (ui.available_width() - 324.0).max(180.0);
                                         ui.set_max_width(max_info_w);
+                                        ui.set_min_height(46.0);
 
                                         ui.horizontal(|ui| {
                                             let badge_reserve = 172.0;

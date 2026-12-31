@@ -272,52 +272,75 @@ impl StateEngineView {
                 );
             } else {
                 for s in snaps {
-                    let desc = format!(
-                        "{}  {} reg  {} svc",
-                        s.id,
-                        s.registry_deltas.len(),
-                        s.service_deltas.len()
-                    );
-                    let tone = match s.trigger_source.as_str() {
-                        "pre_optimization" => BadgeTone::Info,
-                        "scheduled" => BadgeTone::Neutral,
-                        _ => BadgeTone::Success,
+                    let desc = if ru {
+                        format!(
+                            "{}  {} реестр  {} служб",
+                            s.id,
+                            s.registry_deltas.len(),
+                            s.service_deltas.len()
+                        )
+                    } else {
+                        format!(
+                            "{}  {} reg  {} svc",
+                            s.id,
+                            s.registry_deltas.len(),
+                            s.service_deltas.len()
+                        )
                     };
-                    settings_card(ui, &theme, Icon::History, &s.label, &desc, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            glass_badge(ui, &theme, &s.trigger_source, tone);
-                            if glass_button_enabled(
-                                ui,
-                                &theme,
-                                if ru { "Откатить" } else { "Rollback" },
-                                Some(Icon::RotateCcw),
-                                ButtonVariant::Secondary,
-                                !self.rollback_slot.in_flight,
-                            )
-                            .clicked()
-                            {
-                                self.modal = Some(PendingModal::Rollback {
-                                    id: s.id.clone(),
-                                    label: s.label.clone(),
-                                });
-                            }
-                            if glass_button_enabled(
-                                ui,
-                                &theme,
-                                if ru { "Удалить" } else { "Delete" },
-                                Some(Icon::Trash),
-                                ButtonVariant::Danger,
-                                !self.delete_slot.in_flight,
-                            )
-                            .clicked()
-                            {
-                                self.modal = Some(PendingModal::Delete {
-                                    id: s.id.clone(),
-                                    label: s.label.clone(),
-                                });
-                            }
-                        });
+                    let display_label = if ru {
+                        s.label.replace("Pre-flight safety snapshot:", "Снимок перед запуском:")
+                    } else {
+                        s.label.clone()
+                    };
+                    let (badge_lbl, tone) = match s.trigger_source.as_str() {
+                        "pre_optimization" => (
+                            if ru { "До оптимизации" } else { "Pre-opt" },
+                            BadgeTone::Info,
+                        ),
+                        "scheduled" => (
+                            if ru { "По расписанию" } else { "Scheduled" },
+                            BadgeTone::Neutral,
+                        ),
+                        _ => (
+                            if ru { "Снимок" } else { "Manual" },
+                            BadgeTone::Success,
+                        ),
+                    };
+                    settings_card(ui, &theme, Icon::History, &display_label, &desc, |ui| {
+                        // Note: settings_card renders right controls in RTL, so rightmost CTA goes FIRST.
+                        if glass_button_enabled(
+                            ui,
+                            &theme,
+                            if ru { "Удалить" } else { "Delete" },
+                            Some(Icon::Trash),
+                            ButtonVariant::Danger,
+                            !self.delete_slot.in_flight,
+                        )
+                        .clicked()
+                        {
+                            self.modal = Some(PendingModal::Delete {
+                                id: s.id.clone(),
+                                label: display_label.clone(),
+                            });
+                        }
+                        ui.add_space(6.0);
+                        if glass_button_enabled(
+                            ui,
+                            &theme,
+                            if ru { "Откатить" } else { "Rollback" },
+                            Some(Icon::RotateCcw),
+                            ButtonVariant::Secondary,
+                            !self.rollback_slot.in_flight,
+                        )
+                        .clicked()
+                        {
+                            self.modal = Some(PendingModal::Rollback {
+                                id: s.id.clone(),
+                                label: display_label.clone(),
+                            });
+                        }
+                        ui.add_space(8.0);
+                        glass_badge(ui, &theme, badge_lbl, tone);
                     });
                     ui.add_space(5.0);
                 }

@@ -290,15 +290,16 @@ impl GamingLatencyView {
                         };
                         glass_badge(ui, &theme, &m.status, tone);
                     }
+                    ui.add_space(10.0);
                     ui.label(
                         RichText::new(format!("DPC {dpc_cur:.2} ms"))
-                            .font(fonts::mono(11.5))
+                            .font(fonts::mono(11.0))
                             .color(theme.warning()),
                     );
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new(format!("CPU {cpu_cur:.1}%"))
-                            .font(fonts::mono(11.5))
+                            .font(fonts::mono(11.0))
                             .color(theme.accent_text()),
                     );
                 });
@@ -441,15 +442,7 @@ impl GamingLatencyView {
                 "Suspends non-essential services and locks 0.50 ms timer for the active game window"
             },
             |ui| {
-                ComboBox::from_id_salt("game_priority_combo")
-                    .selected_text(self.priority_preset.label(ru))
-                    .width(120.0)
-                    .show_ui(ui, |ui| {
-                        for p in [PriorityPreset::High, PriorityPreset::Normal] {
-                            ui.selectable_value(&mut self.priority_preset, p, p.label(ru));
-                        }
-                    });
-                ui.add_space(6.0);
+                // Note: settings_card renders right controls in RTL, so rightmost button comes FIRST!
                 if glass_button_enabled(
                     ui,
                     &theme,
@@ -508,6 +501,15 @@ impl GamingLatencyView {
                         });
                     }
                 }
+                ui.add_space(8.0);
+                ComboBox::from_id_salt("game_priority_combo")
+                    .selected_text(self.priority_preset.label(ru))
+                    .width(126.0)
+                    .show_ui(ui, |ui| {
+                        for p in [PriorityPreset::High, PriorityPreset::Normal] {
+                            ui.selectable_value(&mut self.priority_preset, p, p.label(ru));
+                        }
+                    });
             },
         );
 

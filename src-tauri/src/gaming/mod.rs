@@ -301,6 +301,7 @@ pub fn calculate_latency_status(latency_us: f64) -> String {
     }
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn get_latency_metrics() -> Result<LatencyMetrics, AppError> {
     tauri::async_runtime::spawn_blocking(get_latency_metrics_blocking)
@@ -381,7 +382,7 @@ pub fn get_latency_metrics_blocking() -> Result<LatencyMetrics, AppError> {
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn set_timer_resolution(resolution_100ns: u32) -> Result<TimerResolutionInfo, AppError> {
     #[cfg(windows)]
     {
@@ -411,6 +412,7 @@ pub fn set_timer_resolution(resolution_100ns: u32) -> Result<TimerResolutionInfo
     }
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn toggle_game_boost(
     target_pid: Option<u32>,
@@ -523,7 +525,7 @@ pub fn toggle_game_boost_blocking(
     }
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn get_game_boost_status() -> Result<GameBoostStatus, AppError> {
     let state = GAME_BOOST_STATE
         .lock()
@@ -538,6 +540,7 @@ pub fn get_game_boost_status() -> Result<GameBoostStatus, AppError> {
     })
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn get_running_processes_for_selector() -> Result<Vec<daemon::ProcessSelectorItem>, AppError> {
     tauri::async_runtime::spawn_blocking(daemon::get_running_processes_for_selector)
@@ -545,6 +548,7 @@ pub async fn get_running_processes_for_selector() -> Result<Vec<daemon::ProcessS
         .map_err(|e| AppError::Execution(format!("Join error in get_running_processes_for_selector: {}", e)))?
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn optimize_game_process(config: daemon::GameOptimizationConfig) -> Result<daemon::DaemonStatus, AppError> {
     tauri::async_runtime::spawn_blocking(move || daemon::optimize_game_process(config))
@@ -552,6 +556,7 @@ pub async fn optimize_game_process(config: daemon::GameOptimizationConfig) -> Re
         .map_err(|e| AppError::Execution(format!("Join error in optimize_game_process: {}", e)))?
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn restore_game_process() -> Result<daemon::DaemonStatus, AppError> {
     tauri::async_runtime::spawn_blocking(daemon::restore_game_process)
@@ -559,12 +564,12 @@ pub async fn restore_game_process() -> Result<daemon::DaemonStatus, AppError> {
         .map_err(|e| AppError::Execution(format!("Join error in restore_game_process: {}", e)))?
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn get_daemon_status() -> Result<daemon::DaemonStatus, AppError> {
     daemon::get_daemon_status()
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn set_daemon_auto_detect(enabled: bool) -> Result<daemon::DaemonStatus, AppError> {
     daemon::set_daemon_auto_detect(enabled)
 }

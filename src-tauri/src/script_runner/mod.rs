@@ -2,9 +2,11 @@ pub mod sync;
 
 use crate::error::AppError;
 use crate::runner::{decode_bytes, CommandOutput};
+#[cfg(feature = "tauri-app")]
+pub use sync::{get_cached_scripts_library, read_library_script, sync_scripts_library};
 pub use sync::{
-    get_cached_scripts_library, read_library_script, safe_join_script_path,
-    sanitize_script_relative_path, sync_scripts_library, ScriptManifestEntry, ScriptParameter,
+    get_cached_scripts_library_blocking, read_local_library_script_blocking,
+    safe_join_script_path, sanitize_script_relative_path, ScriptManifestEntry, ScriptParameter,
     ScriptsLibraryManifest,
 };
 use serde::{Deserialize, Serialize};
@@ -15,7 +17,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::Emitter;
+use crate::app_bridge::Emitter;
 
 static SCRIPT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -369,7 +371,7 @@ fn get_temp_scripts_dir() -> Result<PathBuf, AppError> {
 }
 
 /// Cancels an actively running script execution.
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub async fn cancel_running_script(execution_id: String) -> Result<(), AppError> {
     log::info!("[IPC] cancel_running_script invoked for execution_id='{}'", execution_id);
     ScriptExecutionRegistry::global().cancel(&execution_id)
@@ -622,7 +624,7 @@ pub fn read_line_or_cr<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> std::io
 fn tail_log_file(
     log_path: &std::path::Path,
     offset: &mut u64,
-    app: &tauri::AppHandle,
+    app: &crate::app_bridge::AppHandle,
     accumulated_stdout: &mut String,
     accumulated_stderr: &mut String,
     flush_incomplete_eof: bool,
@@ -716,15 +718,15 @@ fn wait_for_elevated_cancel_ack(
     }
 }
 
-/// Executes a script payload with on-demand UAC Administrator elevation via PowerShell bridge runner.
-async fn execute_script_elevated_bridge(
-    app: tauri::AppHandle,
+/// Executes a script payload with on-demand UAC Administrator elevation via PowerShell bridge runner (blocking).
+pub fn execute_script_elevated_bridge_blocking(
+    app: crate::app_bridge::AppHandle,
     script_content: String,
     norm_type: String,
     execution_id: Option<String>,
     timeout_duration: Duration,
 ) -> Result<CommandOutput, AppError> {
-    tauri::async_runtime::spawn_blocking(move || {
+    {
         let temp_dir = get_temp_scripts_dir()?;
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1058,16 +1060,13 @@ async fn execute_script_elevated_bridge(
             stdout: accumulated_stdout,
             stderr: accumulated_stderr,
         })
-    })
-    .await
-    .map_err(|e| AppError::System(format!("Async join error in elevated script execution: {}", e)))?
+    }
 }
 
-/// Executes a custom PowerShell (.ps1) or Command (.bat/.cmd) script with live output streaming,
+/// Executes a custom PowerShell (.ps1) or Command (.bat/.cmd) script synchronously with live output streaming,
 /// configurable execution timeout (default 300s), thread-safe cancellation, and optional on-demand UAC elevation.
-#[tauri::command]
-pub async fn execute_custom_script(
-    app: tauri::AppHandle,
+pub fn execute_custom_script_blocking(
+    app: crate::app_bridge::AppHandle,
     script_content: String,
     script_type: String,
     dry_run: Option<bool>,
@@ -1080,7 +1079,7 @@ pub async fn execute_custom_script(
     let is_dry_run = dry_run.unwrap_or(false);
     let timeout_duration = Duration::from_secs(timeout_seconds.unwrap_or(300));
     let wants_elevation = elevate.unwrap_or(false);
-    let is_already_elevated = crate::commands::check_is_elevated();
+    let is_already_elevated = crate::winapi::check_is_elevated();
 
     log::info!(
         "[ScriptRunner] execute_custom_script invoked: type='{}', dry_run={}, timeout_secs={}, elevate={}, is_already_elevated={}, content_len={}",
@@ -1111,16 +1110,16 @@ pub async fn execute_custom_script(
 
     // Branch to on-demand UAC elevation bridge if elevation requested and not already elevated
     if wants_elevation && !is_already_elevated {
-        return execute_script_elevated_bridge(
+        return execute_script_elevated_bridge_blocking(
             app,
             script_content,
             norm_type,
             execution_id,
             timeout_duration,
-        ).await;
+        );
     }
 
-    tauri::async_runtime::spawn_blocking(move || {
+    {
         let temp_dir = get_temp_scripts_dir()?;
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1408,15 +1407,42 @@ pub async fn execute_custom_script(
             stdout,
             stderr,
         })
+    }
+}
+
+/// Executes a custom PowerShell (.ps1) or Command (.bat/.cmd) script with live output streaming,
+/// configurable execution timeout (default 300s), thread-safe cancellation, and optional on-demand UAC elevation.
+#[cfg(feature = "tauri-app")]
+#[tauri::command]
+pub async fn execute_custom_script(
+    app: crate::app_bridge::AppHandle,
+    script_content: String,
+    script_type: String,
+    dry_run: Option<bool>,
+    execution_id: Option<String>,
+    timeout_seconds: Option<u64>,
+    elevate: Option<bool>,
+) -> Result<CommandOutput, AppError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_custom_script_blocking(
+            app,
+            script_content,
+            script_type,
+            dry_run,
+            execution_id,
+            timeout_seconds,
+            elevate,
+        )
     })
     .await
     .map_err(|e| AppError::System(format!("Async join error in execute_custom_script: {}", e)))?
 }
 
 /// Dedicated alias for running scripts with on-demand administrator elevation.
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn run_script_elevated(
-    app: tauri::AppHandle,
+    app: crate::app_bridge::AppHandle,
     script_content: String,
     script_type: String,
     dry_run: Option<bool>,

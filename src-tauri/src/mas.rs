@@ -2,7 +2,7 @@ use crate::error::AppError;
 use crate::optimization::TaskProgressPayload;
 use crate::runner::{CommandRunner, ExecutedAction, ExecutionSummary};
 use serde::{Deserialize, Serialize};
-use tauri::Emitter;
+use crate::app_bridge::Emitter;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ActivationMethod {
@@ -91,7 +91,7 @@ pub fn get_activation_script_command(method: &ActivationMethod) -> String {
 
 /// Executes Microsoft Activation Scripts (MAS) activation for the requested method.
 pub fn execute_activation(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     method: ActivationMethod,
     dry_run: bool,

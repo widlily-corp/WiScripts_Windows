@@ -1,0 +1,122 @@
+name: Sign and Publish Draft Release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.0.0)'
+        required: true
+        type: string
+
+jobs:
+  sign-and-publish:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js (for @tauri-apps/cli signer)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install @tauri-apps/cli signer only
+        run: npm install --no-save --no-audit --no-fund @tauri-apps/cli@2
+
+      - name: Download draft installer, sign with Minisign, generate latest.json & publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:TAG.TrimStart('v')
+          $assetName = "WiScripts_${ver}_x64-setup.exe"
+          $workDir = New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\ota_sign"
+          $exePath = Join-Path $workDir $assetName
+
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "TAURI_SIGNING_PRIVATE_KEY secret is missing!"
+          }
+
+          Write-Host "Downloading $assetName from draft release $env:TAG..."
+          gh release download $env:TAG --pattern $assetName --dir $workDir --clobber
+          if (-not (Test-Path $exePath)) {
+            throw "Failed to download $assetName from release $env:TAG"
+          }
+          $item = Get-Item $exePath
+          Write-Host "Downloaded $($item.Name) ($($item.Length) bytes)"
+
+          # Sign with exact same Tauri v2 Minisign key used for v1.8.2
+          $pwArgs = @()
+          if (-not [string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
+            $pwArgs = @("--password", $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)
+          }
+          npx --no-install tauri signer sign $exePath @pwArgs
+          $sigPath = "${exePath}.sig"
+          if (-not (Test-Path $sigPath)) {
+            throw "Signature file $sigPath was not created!"
+          }
+          $sig = (Get-Content $sigPath -Raw).Trim()
+          if ([string]::IsNullOrWhiteSpace($sig)) {
+            throw "Generated signature is empty!"
+          }
+
+          # Sanity-decode signature base64 to verify Tauri v2 Minisign box format
+          $sigText = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($sig))
+          if (-not $sigText.Contains("signature from tauri secret key")) {
+            throw "Unexpected Minisign signature header!"
+          }
+          Write-Host "Signature verified as valid Tauri v2 Minisign box format."
+
+          # Read release notes from draft body or repo RELEASE_NOTES_<ver>.md
+          $notes = ""
+          $repoNotes = @(
+            "RELEASE_NOTES_${ver}.md",
+            "RELEASE_NOTES_v${ver}.md"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($repoNotes) {
+            $notes = [System.IO.File]::ReadAllText((Resolve-Path $repoNotes), [System.Text.Encoding]::UTF8).Trim()
+          } else {
+            $notes = (gh release view $env:TAG --json body -q ".body").Trim()
+          }
+          if ([string]::IsNullOrWhiteSpace($notes)) {
+            $notes = "WiScripts Windows v${ver} released."
+          }
+
+          $url = "https://github.com/${{ github.repository }}/releases/download/$($env:TAG)/$assetName"
+          $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+
+          $manifest = [ordered]@{
+            version   = $ver
+            notes     = $notes
+            pub_date  = $pubDate
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $sig
+                url       = $url
+              }
+              "windows-x86_64-nsis" = [ordered]@{
+                signature = $sig
+                url       = $url
+              }
+            }
+          }
+
+          $jsonPath = Join-Path $workDir "latest.json"
+          $json = $manifest | ConvertTo-Json -Depth 6
+          [System.IO.File]::WriteAllText($jsonPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+
+          # Round-trip validate latest.json before uploading
+          $check = Get-Content $jsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($check.version -ne $ver -or -not $check.platforms.'windows-x86_64'.signature -or -not $check.platforms.'windows-x86_64'.url.StartsWith("https://")) {
+            throw "latest.json validation failed!"
+          }
+
+          # Upload .sig and latest.json, then flip draft -> published!
+          gh release upload $env:TAG $sigPath $jsonPath --clobber
+          gh release edit $env:TAG --draft=false --latest --title "WiScripts v${ver}"
+          Write-Host "Successfully signed and published WiScripts v${ver} with latest.json!"

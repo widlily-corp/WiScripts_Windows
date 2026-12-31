@@ -995,6 +995,7 @@ pub fn get_storage_devices_health_blocking() -> Result<Vec<StorageDeviceHealth>,
     ))
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn get_storage_devices_health() -> Result<Vec<StorageDeviceHealth>, AppError> {
     #[cfg(windows)]
@@ -1081,6 +1082,7 @@ fn query_wmi_battery_extras() -> WmiBatteryExtras {
     }
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn get_battery_health_analytics() -> Result<BatteryHealthAnalytics, AppError> {
     tauri::async_runtime::spawn_blocking(get_battery_health_analytics_blocking)
@@ -1454,6 +1456,7 @@ fn query_power_schemes_native() -> Result<Vec<PowerSchemeInfo>, String> {
     }
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn get_power_schemes() -> Result<Vec<PowerSchemeInfo>, AppError> {
     tauri::async_runtime::spawn_blocking(get_power_schemes_blocking)
@@ -1527,6 +1530,7 @@ pub fn get_power_schemes_blocking() -> Result<Vec<PowerSchemeInfo>, AppError> {
     }
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn set_active_power_scheme(scheme_guid: String) -> Result<bool, AppError> {
     tauri::async_runtime::spawn_blocking(move || set_active_power_scheme_blocking(scheme_guid))
@@ -1568,6 +1572,7 @@ pub fn set_active_power_scheme_blocking(scheme_guid: String) -> Result<bool, App
     }
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn enable_ultimate_performance_scheme() -> Result<PowerSchemeInfo, AppError> {
     tauri::async_runtime::spawn_blocking(enable_ultimate_performance_scheme_blocking)

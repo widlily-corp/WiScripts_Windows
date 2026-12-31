@@ -65,7 +65,7 @@ pub fn get_optimization_profiles() -> Vec<OptimizationProfile> {
 /// Applies a curated 1-click optimization profile by delegating its rule IDs to the optimization engine,
 /// with explicit control over whether a pre-execution restore point is created.
 pub fn apply_optimization_profile_with_options(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     profile_id: &str,
     dry_run: bool,
@@ -102,7 +102,7 @@ pub fn apply_optimization_profile_with_options(
 /// Applies a curated 1-click optimization profile.
 /// Creates a pre-execution restore point when running live (`!dry_run && runner.is_native_enabled()`).
 pub fn apply_optimization_profile(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     profile_id: &str,
     dry_run: bool,

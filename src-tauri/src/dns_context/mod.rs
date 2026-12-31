@@ -1,11 +1,11 @@
 use crate::error::AppError;
 use crate::optimization::TaskProgressPayload;
 use crate::runner::{CommandRunner, ExecutedAction, ExecutionSummary};
-use tauri::Emitter;
+use crate::app_bridge::Emitter;
 
 /// Configures system DNS servers (AdGuard, Cloudflare, Google, DHCP).
 pub fn set_dns_server(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     provider: &str,
     interface_alias: Option<&str>,
@@ -165,7 +165,7 @@ pub fn get_classic_context_menu_status(runner: &dyn CommandRunner) -> Result<boo
 
 /// Toggles classic Windows 10 context menu on Windows 11 via HKCU registry.
 pub fn toggle_classic_context_menu(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     enable: bool,
     dry_run: bool,

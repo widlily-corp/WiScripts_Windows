@@ -507,6 +507,7 @@ fn fetch_udp_ipv6_connections(
     }
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn get_active_network_connections() -> Result<Vec<NetworkConnection>, AppError> {
     tauri::async_runtime::spawn_blocking(get_active_network_connections_blocking)
@@ -804,6 +805,7 @@ fn get_firewall_rules_netsh() -> Result<Vec<FirewallRuleInfo>, AppError> {
     Ok(sort_firewall_rules(rules))
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn get_firewall_rules() -> Result<Vec<FirewallRuleInfo>, AppError> {
     tauri::async_runtime::spawn_blocking(get_firewall_rules_blocking)
@@ -995,6 +997,7 @@ fn block_process_firewall_netsh(
     })
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn block_process_firewall(
     process_path: String,
@@ -1152,6 +1155,7 @@ fn unblock_process_firewall_netsh(valid_name: String) -> Result<FirewallActionRe
     })
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn unblock_process_firewall(
     rule_name: String,

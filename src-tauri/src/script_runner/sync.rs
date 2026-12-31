@@ -27,6 +27,7 @@ fn clear_cached_manifest() {
     }
 }
 
+#[cfg(feature = "tauri-app")]
 fn shared_http_client() -> Result<&'static reqwest::Client, AppError> {
     static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     let res = CLIENT.get_or_init(|| {
@@ -415,7 +416,115 @@ pub fn seed_cache_from_local_project(cache_dir: &Path) -> Result<Option<ScriptsL
     Ok(None)
 }
 
+/// Loads the cached scripts library manifest synchronously (or seeds from local project folder).
+pub fn get_cached_scripts_library_blocking() -> Result<Option<ScriptsLibraryManifest>, AppError> {
+    if let Ok(guard) = manifest_cache().read() {
+        if let Some(ref cached) = *guard {
+            return Ok(Some(cached.clone()));
+        }
+    }
+
+    let cache_dir = get_scripts_cache_dir()?;
+    let cached_manifest_path = cache_dir.join("manifest.json");
+
+    if cached_manifest_path.exists() {
+        match fs::read_to_string(&cached_manifest_path) {
+            Ok(content) => match parse_manifest_json(&content) {
+                Ok(manifest) => {
+                    store_cached_manifest(&manifest);
+                    return Ok(Some(manifest));
+                }
+                Err(e) => {
+                    log::warn!(
+                        "[SyncEngine] Cached manifest.json is corrupted: {}. Pruning invalid cache and falling back to seed.",
+                        e
+                    );
+                    clear_cached_manifest();
+                    let _ = fs::remove_file(&cached_manifest_path);
+                    let cached_etag = cache_dir.join("manifest.etag");
+                    if cached_etag.exists() {
+                        let _ = fs::remove_file(&cached_etag);
+                    }
+                }
+            },
+            Err(e) => {
+                log::warn!(
+                    "[SyncEngine] Failed to read cached manifest: {}. Pruning cache entry.",
+                    e
+                );
+                clear_cached_manifest();
+                let _ = fs::remove_file(&cached_manifest_path);
+            }
+        }
+    }
+
+    // Try seeding from local project folder
+    let seeded = seed_cache_from_local_project(&cache_dir)?;
+    if let Some(ref m) = seeded {
+        store_cached_manifest(m);
+    }
+    Ok(seeded)
+}
+
+/// Reads a library script synchronously from local cache or project seed, verifying SHA-256 and stripping leading BOM.
+pub fn read_local_library_script_blocking(script_id: &str) -> Result<String, AppError> {
+    let manifest = get_cached_scripts_library_blocking()?.ok_or_else(|| {
+        AppError::Io("Scripts library manifest is not cached locally yet".to_string())
+    })?;
+    let entry = manifest
+        .scripts
+        .iter()
+        .find(|s| s.id == script_id)
+        .ok_or_else(|| {
+            AppError::InvalidConfig(format!(
+                "Script with id '{}' not found in library manifest",
+                script_id
+            ))
+        })?;
+    let rel_path = sanitize_script_relative_path(&entry.path)?;
+    let cache_dir = get_scripts_cache_dir()?;
+    let cached_path = cache_dir.join("scripts").join(&rel_path);
+
+    if cached_path.exists() {
+        if let Ok(bytes) = fs::read(&cached_path) {
+            if verify_script_hash(&bytes, &entry.sha256) {
+                return String::from_utf8(bytes)
+                    .map(|s| s.trim_start_matches('\u{feff}').to_string())
+                    .map_err(|e| {
+                        AppError::Execution(format!("Script file contains invalid UTF-8: {}", e))
+                    });
+            }
+        }
+    }
+
+    if let Some(local_dir) = get_local_project_scripts_dir() {
+        let local_script_path = local_dir.join(&rel_path);
+        if local_script_path.exists() {
+            let bytes = fs::read(&local_script_path).map_err(|e| {
+                AppError::Io(format!("Failed to read local script '{}': {}", script_id, e))
+            })?;
+            if verify_script_hash(&bytes, &entry.sha256) {
+                if let Some(parent) = cached_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let _ = fs::write(&cached_path, &bytes);
+                return String::from_utf8(bytes)
+                    .map(|s| s.trim_start_matches('\u{feff}').to_string())
+                    .map_err(|e| {
+                        AppError::Execution(format!("Script file contains invalid UTF-8: {}", e))
+                    });
+            }
+        }
+    }
+
+    Err(AppError::Io(format!(
+        "Script '{}' is not available locally in cache or project seed",
+        script_id
+    )))
+}
+
 /// Retrieves the cached scripts library manifest. If cache is empty or corrupt, tries local project seed.
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn get_cached_scripts_library() -> Result<ScriptsLibraryManifest, AppError> {
     if let Ok(guard) = manifest_cache().read() {
@@ -478,6 +587,7 @@ pub async fn get_cached_scripts_library() -> Result<ScriptsLibraryManifest, AppE
 }
 
 /// Synchronizes the scripts library with GitHub repository, validating ETag and SHA-256 hashes.
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn sync_scripts_library(force: bool) -> Result<ScriptsLibraryManifest, AppError> {
     let (cache_dir, cached_manifest_path, cached_etag_path, scripts_cache_dir, existing_etag) =
@@ -808,6 +918,7 @@ pub async fn sync_scripts_library(force: bool) -> Result<ScriptsLibraryManifest,
 }
 
 /// Reads a library script's content by its unique `script_id`, ensuring cryptographic integrity.
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn read_library_script(script_id: String) -> Result<String, AppError> {
     let manifest = get_cached_scripts_library().await?;

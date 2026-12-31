@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tauri::Emitter;
+use crate::app_bridge::Emitter;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -386,7 +386,7 @@ fn aggregate_arena_node(
 }
 
 pub(crate) fn finalize_arena_scan(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     scan_id: String,
     root_path: &Path,
     arena: &[ArenaDirNode],
@@ -514,7 +514,7 @@ fn is_fast_scan_depth2_dir_ci(name: &str) -> bool {
 }
 
 struct ScanProgressTracker<'a> {
-    app: Option<&'a tauri::AppHandle>,
+    app: Option<&'a crate::app_bridge::AppHandle>,
     scan_id: &'a str,
     start_instant: Instant,
     files_scanned: AtomicU64,
@@ -967,7 +967,7 @@ fn scan_shallow_subtree(
 }
 
 pub fn scan_directory_tree(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     target_path: String,
     scan_id_opt: Option<String>,
 ) -> Result<DiskScanResult, AppError> {
@@ -986,7 +986,7 @@ fn generate_unique_scan_id() -> String {
 }
 
 pub fn scan_directory_tree_with_options(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     target_path: String,
     scan_id_opt: Option<String>,
     fast_drilldown: bool,

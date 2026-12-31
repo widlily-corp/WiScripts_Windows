@@ -76,7 +76,7 @@ export interface UpdaterSlice {
 }
 
 export const createUpdaterSlice: StateCreator<AppState, [], [], UpdaterSlice> = (set, get) => ({
-  appVersion: '1.8.2',
+  appVersion: '2.0.0',
   setAppVersion: (ver) => set({ appVersion: ver }),
   fetchAppVersion: async () => {
     try {
@@ -88,7 +88,7 @@ export const createUpdaterSlice: StateCreator<AppState, [], [], UpdaterSlice> = 
     } catch (err) {
       // Dev mode fallback
     }
-    const current = get().appVersion || '1.8.2';
+    const current = get().appVersion || '2.0.0';
     return current;
   },
 
@@ -108,7 +108,7 @@ export const createUpdaterSlice: StateCreator<AppState, [], [], UpdaterSlice> = 
     if (!import.meta.env.DEV) {
       return;
     }
-    const currentVer = get().appVersion || '1.8.2';
+    const currentVer = get().appVersion || '2.0.0';
     const info: UpdateInfo = {
       version: mockInfo?.version || '1.8.3-dev',
       currentVersion: currentVer,

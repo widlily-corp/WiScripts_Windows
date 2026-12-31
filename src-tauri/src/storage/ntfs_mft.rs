@@ -11,7 +11,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, UNIX_EPOCH};
-use tauri::Emitter;
+use crate::app_bridge::Emitter;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, FILETIME, GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Storage::FileSystem::{
@@ -367,7 +367,7 @@ fn check_ntfs_drive(drive_letter: char) -> bool {
 /// Returns `None` seamlessly if non-elevated, non-NTFS, non-drive-root, or any IOCTL/parse check fails,
 /// allowing the caller to fall back transparently to parallel `FindFirstFileExW`.
 pub(crate) fn try_scan_ntfs_mft(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     root_path: &Path,
     scan_id: &str,
     fast_drilldown: bool,

@@ -2,7 +2,7 @@ use crate::error::AppError;
 use crate::optimization::TaskProgressPayload;
 use crate::runner::{CommandRunner, ExecutedAction, ExecutionSummary};
 use serde::{Deserialize, Serialize};
-use tauri::Emitter;
+use crate::app_bridge::Emitter;
 
 fn default_display_level() -> String {
     "None".to_string()
@@ -243,7 +243,7 @@ pub fn escape_powershell_literal(input: &str) -> String {
 
 /// Executes ODT installation with setup.exe /configure logic using CommandRunner.
 pub fn execute_odt_install(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     config: &OdtConfig,
     setup_path: Option<String>,
@@ -401,7 +401,7 @@ pub fn execute_install(
 
 /// Bypasses ODT regional block by setting Microsoft Office update policy registry keys and experiment configs.
 pub fn execute_odt_regional_bypass(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     dry_run: bool,
 ) -> Result<ExecutionSummary, String> {

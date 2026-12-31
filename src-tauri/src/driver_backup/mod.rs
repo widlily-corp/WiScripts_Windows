@@ -3,7 +3,7 @@ use crate::odt::escape_powershell_literal;
 use crate::optimization::TaskProgressPayload;
 use crate::runner::{CommandRunner, ExecutedAction, ExecutionSummary};
 use std::path::{Component, Path};
-use tauri::Emitter;
+use crate::app_bridge::Emitter;
 
 /// Validates and normalizes the target directory for driver backups, rejecting injection and traversal attempts.
 pub fn validate_driver_backup_dir(output_dir: &str) -> Result<String, AppError> {
@@ -58,7 +58,7 @@ pub fn validate_driver_backup_dir(output_dir: &str) -> Result<String, AppError> 
 
 /// Backs up active third-party Windows device drivers to a target destination folder using Export-WindowsDriver.
 pub fn backup_drivers(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     output_dir: &str,
     dry_run: bool,

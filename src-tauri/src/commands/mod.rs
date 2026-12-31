@@ -41,40 +41,7 @@ pub struct SystemInfo {
     pub telemetry_status: String,
 }
 
-pub fn check_is_elevated() -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        use windows::Win32::Foundation::HANDLE;
-        use windows::Win32::Security::{
-            GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
-        };
-        use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-        unsafe {
-            let mut token = HANDLE::default();
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_ok() {
-                let mut elevation = TOKEN_ELEVATION::default();
-                let mut size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
-                let res = GetTokenInformation(
-                    token,
-                    TokenElevation,
-                    Some((&mut elevation as *mut TOKEN_ELEVATION) as *mut _),
-                    size,
-                    &mut size,
-                );
-                let _ = windows::Win32::Foundation::CloseHandle(token);
-                if res.is_ok() {
-                    return elevation.TokenIsElevated != 0;
-                }
-            }
-            false
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        false
-    }
-}
+pub use crate::winapi::check_is_elevated;
 
 /// Lightweight Tauri IPC command querying elevation state
 #[tauri::command]

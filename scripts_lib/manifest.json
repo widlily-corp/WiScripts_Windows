@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
-  "version": "1.8.2",
-  "lastUpdated": "2026-12-13T12:00:00.000Z",
+  "version": "2.0.0",
+  "lastUpdated": "2026-12-31T12:00:00.000Z",
   "repositoryUrl": "https://github.com/widlily-corp/WiScripts_Windows",
   "rawBaseUrl": "https://raw.githubusercontent.com/widlily-corp/WiScripts_Windows/main/scripts_lib",
   "scripts": [

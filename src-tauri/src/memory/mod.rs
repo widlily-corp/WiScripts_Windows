@@ -215,6 +215,7 @@ fn query_system_memory_status() -> Result<(u64, u64, f32), String> {
     }
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn get_memory_breakdown() -> Result<MemoryBreakdown, AppError> {
     tauri::async_runtime::spawn_blocking(get_memory_breakdown_blocking)
@@ -291,6 +292,7 @@ pub fn get_memory_breakdown_blocking() -> Result<MemoryBreakdown, AppError> {
     }
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn purge_standby_memory(mode: StandbyPurgeMode) -> Result<PurgeResult, AppError> {
     tauri::async_runtime::spawn_blocking(move || purge_standby_memory_blocking(mode))
@@ -343,6 +345,7 @@ pub fn purge_standby_memory_blocking(mode: StandbyPurgeMode) -> Result<PurgeResu
     }
 }
 
+#[cfg(feature = "tauri-app")]
 #[tauri::command]
 pub async fn purge_working_sets(excluded_pids: Vec<u32>) -> Result<PurgeResult, AppError> {
     tauri::async_runtime::spawn_blocking(move || purge_working_sets_blocking(excluded_pids))
@@ -550,7 +553,7 @@ fn start_background_auto_trimmer_if_needed() {
     });
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn configure_ram_auto_trimmer(
     config: AutoTrimmerConfig,
 ) -> Result<AutoTrimmerConfig, AppError> {
@@ -569,7 +572,7 @@ pub fn configure_ram_auto_trimmer(
     Ok(config)
 }
 
-#[tauri::command]
+#[cfg_attr(feature = "tauri-app", tauri::command)]
 pub fn get_ram_auto_trimmer_config() -> Result<AutoTrimmerConfig, AppError> {
     let guard = AUTO_TRIMMER_CONFIG
         .lock()

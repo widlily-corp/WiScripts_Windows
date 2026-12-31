@@ -22,51 +22,148 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install frontend dependencies
-        run: npm install
+      - name: Install frontend dependencies (for @tauri-apps/cli signer)
+        run: npm ci
 
-      - name: Extract Release Notes
-        id: release_notes
+      - name: Resolve version and release notes
+        id: meta
         shell: bash
         run: |
           TAG_NAME="${GITHUB_REF_NAME:-}"
           VERSION="${TAG_NAME#v}"
           if [ -z "$VERSION" ] || [ "$VERSION" = "main" ] || [ "$VERSION" = "master" ]; then
             VERSION=$(node -p "require('./package.json').version")
+            TAG_NAME="v${VERSION}"
           fi
-          echo "Target version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "Target release: $TAG_NAME ($VERSION)"
 
-          NOTES_FILE=""
-          if [ -f "RELEASE_NOTES_${VERSION}.md" ]; then
-            NOTES_FILE="RELEASE_NOTES_${VERSION}.md"
-          elif [ -f "RELEASE_NOTES_v${VERSION}.md" ]; then
-            NOTES_FILE="RELEASE_NOTES_v${VERSION}.md"
-          elif [ -f "RELEASE_NOTES.md" ]; then
-            NOTES_FILE="RELEASE_NOTES.md"
-          fi
-
-          if [ -n "$NOTES_FILE" ]; then
-            echo "Using release notes from $NOTES_FILE"
-            {
-              echo "body<<EOF"
-              cat "$NOTES_FILE"
-              echo ""
-              echo "EOF"
-            } >> "$GITHUB_OUTPUT"
-          else
-            echo "No dedicated release notes file found; using default changelog message."
-            echo "body=WiScripts Windows v${VERSION} update released." >> "$GITHUB_OUTPUT"
+          # Verify manifest version matches release tag
+          NATIVE_VER=$(grep -m1 '^version = ' wiscripts-native/Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')
+          PKG_VER=$(node -p "require('./package.json').version")
+          if [ "$NATIVE_VER" != "$VERSION" ] || [ "$PKG_VER" != "$VERSION" ]; then
+            echo "ERROR: Version mismatch! tag=$VERSION native=$NATIVE_VER package.json=$PKG_VER"
+            exit 1
           fi
 
-      - name: Build and Publish Tauri App
-        uses: tauri-apps/tauri-action@v0
+      - name: Run version, i18n, and native unit tests
+        shell: pwsh
+        run: |
+          node tests/test_challenger1_m3_version_verification.cjs
+          node tests/test_i18n_parity.cjs
+          cargo test --manifest-path wiscripts-native/Cargo.toml --lib
+
+      - name: Build WiScripts Native (Release)
+        shell: pwsh
+        run: |
+          cargo build --manifest-path wiscripts-native/Cargo.toml --release
+          if (-not (Test-Path "wiscripts-native/target/release/wiscripts-native.exe")) {
+            throw "Release binary not produced!"
+          }
+
+      - name: Ensure NSIS (makensis) is installed
+        shell: pwsh
+        run: |
+          $nsis = Get-Command makensis -ErrorAction SilentlyContinue
+          if (-not $nsis) {
+            $defaultPath = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+            if (Test-Path $defaultPath) {
+              echo "${env:ProgramFiles(x86)}\NSIS" >> $env:GITHUB_PATH
+            } else {
+              choco install nsis -y --no-progress
+              echo "${env:ProgramFiles(x86)}\NSIS" >> $env:GITHUB_PATH
+            }
+          }
+
+      - name: Build NSIS Migration & OTA Installer
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $out = "wiscripts-native/target/release/WiScripts_${ver}_x64-setup.exe"
+          makensis "/DVERSION=$ver" "/DOUTFILE=..\target\release\WiScripts_${ver}_x64-setup.exe" "wiscripts-native/installer/wiscripts.nsi"
+          if (-not (Test-Path $out)) {
+            throw "NSIS installer not found at $out"
+          }
+          Get-Item $out | Select-Object Name, Length
+
+      - name: Sign installer with Minisign (TAURI_SIGNING_PRIVATE_KEY)
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $exe = "wiscripts-native/target/release/WiScripts_${ver}_x64-setup.exe"
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "TAURI_SIGNING_PRIVATE_KEY secret is missing!"
+          }
+          $pwArgs = @()
+          if (-not [string]::IsNullOrEmpty($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)) {
+            $pwArgs = @("--password", $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD)
+          }
+          npx --no-install tauri signer sign $exe @pwArgs
+          if (-not (Test-Path "${exe}.sig")) {
+            throw "Minisign signature file ${exe}.sig was not generated!"
+          }
+
+      - name: Generate and validate latest.json (Tauri v2 + Native OTA schema)
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $exe = "wiscripts-native/target/release/WiScripts_${ver}_x64-setup.exe"
+          $sig = (Get-Content "${exe}.sig" -Raw).Trim()
+          if ([string]::IsNullOrWhiteSpace($sig)) {
+            throw "Empty signature!"
+          }
+
+          $notesPath = @(
+            "RELEASE_NOTES_${ver}.md",
+            "RELEASE_NOTES_v${ver}.md",
+            "RELEASE_NOTES.md"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          $notes = if ($notesPath) { [System.IO.File]::ReadAllText((Resolve-Path $notesPath), [System.Text.Encoding]::UTF8).Trim() } else { "WiScripts Windows v${ver} released." }
+
+          $url = "https://github.com/${{ github.repository }}/releases/download/${tag}/WiScripts_${ver}_x64-setup.exe"
+          $pubDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+
+          $manifest = [ordered]@{
+            version   = $ver
+            notes     = $notes
+            pub_date  = $pubDate
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $sig
+                url       = $url
+              }
+              "windows-x86_64-nsis" = [ordered]@{
+                signature = $sig
+                url       = $url
+              }
+            }
+          }
+
+          $json = $manifest | ConvertTo-Json -Depth 6
+          [System.IO.File]::WriteAllText("wiscripts-native/target/release/latest.json", $json, (New-Object System.Text.UTF8Encoding($false)))
+          [System.IO.File]::WriteAllText("wiscripts-native/target/release/release_body.md", $notes, (New-Object System.Text.UTF8Encoding($false)))
+
+          # Validate JSON schema round-trip
+          $parsed = Get-Content "wiscripts-native/target/release/latest.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          if ($parsed.version -ne $ver -or -not $parsed.platforms.'windows-x86_64'.signature -or -not $parsed.platforms.'windows-x86_64'.url.StartsWith("https://")) {
+            throw "latest.json validation failed!"
+          }
+          Write-Host "Validated latest.json for v$ver"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          tagName: v__VERSION__
-          releaseName: 'WiScripts v__VERSION__'
-          releaseBody: ${{ steps.release_notes.outputs.body }}
-          releaseDraft: false
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: WiScripts v${{ steps.meta.outputs.version }}
+          body_path: wiscripts-native/target/release/release_body.md
+          draft: false
           prerelease: false
+          files: |
+            wiscripts-native/target/release/WiScripts_${{ steps.meta.outputs.version }}_x64-setup.exe
+            wiscripts-native/target/release/WiScripts_${{ steps.meta.outputs.version }}_x64-setup.exe.sig
+            wiscripts-native/target/release/latest.json

@@ -1,7 +1,7 @@
 use crate::error::AppError;
 use crate::optimization::TaskProgressPayload;
 use crate::runner::{CommandRunner, ExecutedAction, ExecutionSummary};
-use tauri::Emitter;
+use crate::app_bridge::Emitter;
 
 use std::path::{Path, PathBuf};
 
@@ -70,7 +70,7 @@ pub fn validate_dump_path(target_path: &Path, allowed_base_dir: &Path) -> Result
 
 /// Executes Windows system diagnostics and repair tools (SFC, DISM, TCP/IP Reset).
 pub fn run_diagnostics(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     action: &str,
     dry_run: bool,

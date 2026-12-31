@@ -1,6 +1,8 @@
+pub mod app_bridge;
 pub mod audio;
 pub mod autoruns;
 pub mod cleaner;
+#[cfg(feature = "tauri-app")]
 pub mod commands;
 pub mod diagnostics;
 pub mod dns_context;
@@ -28,8 +30,12 @@ pub mod system_restore;
 pub mod uninstaller;
 pub mod winapi;
 
+pub use app_bridge::{AppHandle, Emitter};
+
+#[cfg(feature = "tauri-app")]
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "tauri-app")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Err(err) = logger::init_logger() {

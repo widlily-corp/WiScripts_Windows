@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
-use tauri::Emitter;
+use crate::app_bridge::Emitter;
 
 /// Validates a winget search query against control characters and shell metacharacters.
 pub fn validate_winget_query(query: &str) -> Result<&str, AppError> {
@@ -292,7 +292,7 @@ pub fn winget_search(
 
 /// Installs a specified winget package by package ID.
 pub fn winget_install(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     package_id: &str,
     dry_run: bool,
@@ -385,7 +385,7 @@ pub fn winget_install(
 
 /// Updates/Upgrades a specified winget package by package ID.
 pub fn winget_update(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     package_id: &str,
     dry_run: bool,
@@ -768,7 +768,7 @@ pub fn get_uwp_apps(runner: &dyn CommandRunner) -> Result<Vec<UwpAppInfo>, AppEr
 
 /// Removes a UWP app package by full package name.
 pub fn remove_uwp_app(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     package_full_name: &str,
     dry_run: bool,

@@ -854,13 +854,13 @@ pub fn execute_native_rule(rule_id: &str) -> Option<Result<String, String>> {
 }
 
 fn run_ps_rule_with_progress(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     rule: &OptimizationItem,
     current_step: usize,
     total_steps: usize,
 ) -> Result<CommandOutput, AppError> {
-    use tauri::Emitter;
+    use crate::app_bridge::Emitter;
     runner.run_powershell(&rule.powershell_command).map_err(|e| {
         log::error!(
             "[OptimizationEngine] Rule '{}' failed to run: {}",
@@ -1012,14 +1012,14 @@ fn parse_batched_ps_output(
 }
 
 fn emit_step_result(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     rule_id: &str,
     rule_title: &str,
     current_step: usize,
     total_steps: usize,
     output: &CommandOutput,
 ) -> bool {
-    use tauri::Emitter;
+    use crate::app_bridge::Emitter;
     let action_success = output.exit_code == 0;
     if action_success {
         log::info!(
@@ -1061,12 +1061,12 @@ fn emit_step_result(
 }
 
 pub fn execute(
-    app: Option<&tauri::AppHandle>,
+    app: Option<&crate::app_bridge::AppHandle>,
     runner: &dyn CommandRunner,
     selected_keys: &[String],
     create_restore_point: bool,
 ) -> Result<ExecutionSummary, AppError> {
-    use tauri::Emitter;
+    use crate::app_bridge::Emitter;
 
     let start_time = std::time::Instant::now();
     log::info!(
